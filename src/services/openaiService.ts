@@ -1,7 +1,6 @@
 import type { RepoMetadata, ArchitectureGraph } from '../types';
 
-export const DEFAULT_OPENAI_API_KEY =
-  (import.meta as any).env?.VITE_OPENAI_API_KEY || '';
+import { openAiRequest, serverAi } from './aiTransport';
 
 export interface OpenAiVideoScene {
   stage: number;
@@ -23,8 +22,9 @@ export interface OpenAiErrorDetails {
  * Check whether an OpenAI API key is configured
  */
 export function isOpenAiConfigured(apiKey?: string): boolean {
-  const key = apiKey?.trim() || DEFAULT_OPENAI_API_KEY;
-  return Boolean(key && key.startsWith('sk-'));
+  const key = apiKey?.trim();
+  // Either the user's own key, or the server proxy has OPENAI_API_KEY configured.
+  return Boolean(key && key.startsWith('sk-')) || serverAi().openai;
 }
 
 /**
@@ -64,8 +64,8 @@ export async function generateOpenAiVideoScript(
   readme: string,
   apiKey?: string
 ): Promise<OpenAiVideoScene[]> {
-  const key = apiKey?.trim() || DEFAULT_OPENAI_API_KEY;
-  if (!key) {
+  const key = apiKey?.trim() || '';
+  if (!key && !serverAi().openai) {
     throw new Error('No OpenAI API Key configured.');
   }
 
@@ -109,13 +109,7 @@ Stage 3: Domain Orchestration / Pipeline execution
 Stage 4: State Mutation / In-Memory Staging / Persistence
 Stage 5: Verification / Safety Gating / Response Delivery`;
 
-  const response = await fetch('https://api.openai.com/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${key}`,
-    },
-    body: JSON.stringify({
+  const response = await openAiRequest('chat', {
       model: 'gpt-4o-mini',
       messages: [
         {
@@ -129,8 +123,7 @@ Stage 5: Verification / Safety Gating / Response Delivery`;
       ],
       response_format: { type: 'json_object' },
       temperature: 0.7,
-    }),
-  });
+  }, key);
 
   if (!response.ok) {
     const errorDetails = await parseOpenAiError(response);
@@ -161,24 +154,17 @@ export async function generateOpenAiSpeech(
   voice: 'alloy' | 'echo' | 'fable' | 'onyx' | 'nova' | 'shimmer' = 'alloy',
   apiKey?: string
 ): Promise<string> {
-  const key = apiKey?.trim() || DEFAULT_OPENAI_API_KEY;
-  if (!key) {
+  const key = apiKey?.trim() || '';
+  if (!key && !serverAi().openai) {
     throw new Error('No OpenAI API Key configured.');
   }
 
-  const response = await fetch('https://api.openai.com/v1/audio/speech', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${key}`,
-    },
-    body: JSON.stringify({
-      model: 'tts-1',
-      input: text,
-      voice: voice,
-      response_format: 'mp3',
-    }),
-  });
+  const response = await openAiRequest('speech', {
+    model: 'tts-1',
+    input: text,
+    voice: voice,
+    response_format: 'mp3',
+  }, key);
 
   if (!response.ok) {
     const errorDetails = await parseOpenAiError(response);

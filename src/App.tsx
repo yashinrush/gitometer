@@ -28,13 +28,14 @@ import {
   isLikelyBinary,
 } from './services/ingestEngine';
 import { generateArchitectureGraph, scoreSourcePath } from './services/diagramEngine';
+import { loadServerAiStatus, serverAi } from './services/aiTransport';
+import type { ServerAiStatus } from './services/aiTransport';
 import { buildCodeGraph, crawlArchitectureSample } from './services/codeGraph';
 import { buildCodeArchitecture, insightsFromCodeGraph } from './services/codeArchitecture';
 import { generateReversePrompt } from './services/reverseEngine';
 import {
   generateAiArchitecture,
   generateAiReversePrd,
-  DEFAULT_GEMINI_API_KEY,
 } from './services/geminiService';
 import {
   clearHistory,
@@ -69,27 +70,23 @@ const DEEP_SCAN_FILES = 300;
 const repoKeyOf = (meta: RepoMetadata) => `${meta.fullName}@${refOf(meta)}`;
 
 export const App: React.FC = () => {
-  const defaultOpenAiKey = (import.meta as any).env?.VITE_OPENAI_API_KEY || '';
+  // Keys here are only ones the user typed into Settings. Deployment keys live on the server
+  // (GEMINI_API_KEY / OPENAI_API_KEY) behind /api proxies and are never bundled into the client.
   const [settings, setSettings] = useState<AppSettings>(() => {
+    const defaults: AppSettings = { githubToken: '', openAiKey: '', anthropicKey: '', geminiKey: '', theme: 'dark' };
     try {
       const saved = localStorage.getItem('gitometer_settings');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (!parsed.geminiKey) parsed.geminiKey = DEFAULT_GEMINI_API_KEY;
-        if (!parsed.openAiKey && defaultOpenAiKey) parsed.openAiKey = defaultOpenAiKey;
-        return parsed;
-      }
+      if (saved) return { ...defaults, ...JSON.parse(saved) };
     } catch {
       // ignore corrupt settings
     }
-    return {
-      githubToken: '',
-      openAiKey: defaultOpenAiKey,
-      anthropicKey: '',
-      geminiKey: DEFAULT_GEMINI_API_KEY,
-      theme: 'dark',
-    };
+    return defaults;
   });
+
+  const [serverAiStatus, setServerAiStatus] = useState<ServerAiStatus>(() => serverAi());
+  useEffect(() => {
+    loadServerAiStatus().then(setServerAiStatus);
+  }, []);
 
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<ActiveTab>('home');
@@ -135,6 +132,8 @@ export const App: React.FC = () => {
   const repoKeyRef = useRef(repoKey);
   repoKeyRef.current = repoKey;
   const geminiKey = settings.geminiKey?.trim() || '';
+  /** Gemini is usable with the user's own key or through the server proxy. */
+  const geminiAvailable = Boolean(geminiKey) || serverAiStatus.gemini;
 
   // Race guards & caches
   const analysisSeq = useRef(0);
@@ -355,7 +354,7 @@ export const App: React.FC = () => {
       return;
     }
     setArchitectureGraph(baselineGraph());
-    if (!geminiKey) return;
+    if (!geminiAvailable) return;
 
     let cancelled = false;
     generateAiArchitecture(metadata, rawTree, readme, geminiKey, sampleFiles, codeGraph)
@@ -371,7 +370,7 @@ export const App: React.FC = () => {
     };
     // repoKey identifies metadata+ref; rawTree/readme/sampleFiles (→ codeGraph) change together on load.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [repoKey, rawTree, readme, codeGraph, geminiKey]);
+  }, [repoKey, rawTree, readme, codeGraph, geminiKey, geminiAvailable]);
 
   /** Parse more of the codebase (next-most-important source files) and rebuild the diagram. */
   const handleDeepScan = useCallback(async () => {
@@ -398,8 +397,8 @@ export const App: React.FC = () => {
     const stillCurrent = () => repoKeyRef.current === key;
     setCodemapGenStatus({ currentStage: 'ingesting', stageIndex: 0, logs: [`Parsed ${codeGraph.files.length} source files · ${codeGraph.edges.length} import edges`], isGenerating: true, error: null, isAi: true });
     setArchitectureGraph(baselineGraph());
-    if (!geminiKey) {
-      setCodemapGenStatus({ currentStage: 'complete', stageIndex: 4, logs: [], isGenerating: false, error: 'No Gemini API key configured (Settings). Showing deterministic diagram.', isAi: false });
+    if (!geminiAvailable) {
+      setCodemapGenStatus({ currentStage: 'complete', stageIndex: 4, logs: [], isGenerating: false, error: 'No Gemini key: add one in Settings or set GEMINI_API_KEY on the server. Showing the code-built diagram.', isAi: false });
       return;
     }
     try {
@@ -419,7 +418,7 @@ export const App: React.FC = () => {
       if (!stillCurrent()) return;
       setCodemapGenStatus((s) => ({ ...s, currentStage: 'complete', stageIndex: 4, isGenerating: false, error: (err as Error)?.message ?? 'AI generation failed. Using fallback diagram.' }));
     }
-  }, [repoKey, metadata, rawTree, readme, geminiKey, sampleFiles, codeGraph, baselineGraph]);
+  }, [repoKey, metadata, rawTree, readme, geminiKey, geminiAvailable, sampleFiles, codeGraph, baselineGraph]);
 
   /* ------------------------------------------------------------------ */
   /* PromptForge: deterministic baseline + cached Gemini enrichment       */
@@ -434,7 +433,7 @@ export const App: React.FC = () => {
       return;
     }
     setReverseResult(generateReversePrompt(metadata, rawTree, readme, targetAgent));
-    if (!geminiKey) return;
+    if (!geminiAvailable) return;
 
     let cancelled = false;
     generateAiReversePrd(metadata, rawTree, readme, targetAgent, geminiKey)
@@ -449,7 +448,7 @@ export const App: React.FC = () => {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [repoKey, rawTree, readme, targetAgent, geminiKey]);
+  }, [repoKey, rawTree, readme, targetAgent, geminiKey, geminiAvailable]);
 
   const handleSaveSettings = (newSettings: AppSettings) => {
     setSettings(newSettings);

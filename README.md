@@ -138,9 +138,9 @@ flowchart TD
 ## 🏁 Getting Started
 
 ### 1. Prerequisites
-- **Node.js** 20.x or higher
-- **npm**, **yarn**, or **pnpm**
-- *(Optional)* Google Gemini API Key ([Get one at Google AI Studio](https://aistudio.google.com/))
+- **Node.js** 20.19+ or 22.12+ (required by Vite 8)
+- **npm**
+- *(Optional)* Google Gemini API Key ([Get one at Google AI Studio](https://aistudio.google.com/)) and/or OpenAI API key
 
 ### 2. Clone and Install
 ```bash
@@ -150,30 +150,45 @@ npm install
 ```
 
 ### 3. Configure Environment Variables
-Create a `.env.local` file in the project root:
+Copy `.env.example` to `.env.local` in the project root:
 ```env
-# OpenAI API Key for GPT-4o video script synthesis and TTS-1 voice narration
-VITE_OPENAI_API_KEY=your_openai_api_key_here
+# Google Gemini: AI-enhanced CodeMap diagrams and PromptForge PRDs
+GEMINI_API_KEY=your_gemini_api_key_here
 
-# Google Gemini API Key for live AI architecture synthesis and video explainer generation
-VITE_GEMINI_API_KEY=your_gemini_api_key_here
-
-# Optional: GitHub Personal Access Token to increase API rate limits (60/hr -> 5,000/hr)
-VITE_GITHUB_TOKEN=your_github_token_here
+# OpenAI: explainer-video script and voice narration
+OPENAI_API_KEY=your_openai_api_key_here
 ```
 
-> **Note**: You can also enter or update your Gemini API key and GitHub Token directly in the application UI via the **Settings (⚙️)** modal. Settings are persisted safely in your browser's `localStorage`.
+> **Keys are server-only.** They are used by the `/api` proxy functions (and by the Vite dev server locally) and are never bundled into the browser JavaScript. **Do not** add a `VITE_` prefix: Vite inlines `VITE_*` variables into the public bundle, where anyone could copy them.
+>
+> Everything works without keys: CodeMap builds diagrams from parsed source code, and users can also paste their own keys in **Settings (⚙️)** (stored only in their browser). A GitHub token (Settings) raises the API limit from 60 to 5,000 requests/hour; when the limit is hit, Gitometer switches to a zero-quota CDN mode automatically.
 
 ### 4. Run Development Server
 ```bash
 npm run dev
 ```
-Open **[http://localhost:5174](http://localhost:5174)** in your browser.
+Open the URL Vite prints (default **http://localhost:5173**). The dev server also serves the `/api` routes, so AI works locally exactly as in production.
 
 ### 5. Build for Production
 ```bash
 npm run build
 ```
+
+### 6. Deploy to Vercel
+The repo is preconfigured (`vercel.json`): Vite static build in `dist/` plus three serverless functions in `api/`.
+
+1. Import `yashinrush/gitometer` at **[vercel.com/new](https://vercel.com/new)** — framework, build command and output directory are detected from `vercel.json`.
+2. In **Project → Settings → Environment Variables**, add (for Production and Preview):
+   - `GEMINI_API_KEY` *(optional)*
+   - `OPENAI_API_KEY` *(optional)*
+   - `ALLOWED_ORIGINS` *(optional — extra origins allowed to call `/api`, e.g. a custom domain; the deployment's own domain is always allowed)*
+3. Deploy. Check `https://<your-app>.vercel.app/api/ai-status` → `{"gemini":true,"openai":true}` confirms the keys are wired.
+
+| Route | Purpose |
+|---|---|
+| `GET /api/ai-status` | Which AI providers the server has keys for (never the keys) |
+| `POST /api/gemini` | Same-origin proxy to Gemini `generateContent` (allowlisted models, 512 KB cap, 50 s timeout) |
+| `POST /api/openai` | Same-origin proxy to OpenAI chat / speech (allowlisted endpoints & models) |
 
 ---
 

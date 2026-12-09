@@ -22,8 +22,7 @@ import { findImportEvidence } from './codeGraph';
 import type { CodeGraph } from './codeGraph';
 import { buildCodeArchitecture, insightsFromCodeGraph } from './codeArchitecture';
 
-export const DEFAULT_GEMINI_API_KEY =
-  (import.meta as any).env?.VITE_GEMINI_API_KEY || '';
+import { geminiGenerate, serverAi } from './aiTransport';
 
 const CANDIDATE_MODELS = [
   'gemini-flash-lite-latest',
@@ -40,13 +39,15 @@ async function callGemini(
   apiKey?: string,
   responseMimeType?: string
 ): Promise<string> {
-  const key = apiKey?.trim() || DEFAULT_GEMINI_API_KEY;
+  // A user-supplied key is used directly; otherwise the server proxy (/api/gemini) holds the key.
+  const key = apiKey?.trim() || '';
+  if (!key && !serverAi().gemini) {
+    throw new Error('No Gemini API key: add one in Settings, or set GEMINI_API_KEY on the server.');
+  }
 
   let lastError: any = null;
 
   for (const model of CANDIDATE_MODELS) {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`;
-
     const bodyPayload: any = {
       contents: [
         {
@@ -64,11 +65,7 @@ async function callGemini(
     }
 
     try {
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(bodyPayload),
-      });
+      const response = await geminiGenerate(model, bodyPayload, key);
 
       if (!response.ok) {
         const errorText = await response.text();
