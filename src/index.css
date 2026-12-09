@@ -488,8 +488,8 @@
   }
 }
 
-/* Mermaid SVG pan-zoom container */
-.mermaid-container svg {
+/* Mermaid SVG pan-zoom container (scoped: toolbar icons are also <svg>) */
+.mermaid-container [data-diagram-canvas] > svg {
   max-width: none !important;
   height: auto;
   overflow: visible;
@@ -510,4 +510,220 @@
 .mermaid-container .node:hover path {
   stroke: #c084fc !important;
   stroke-width: 2.5px !important;
+}
+
+/* ------------------------------------------------------------------ */
+/* Always-dark "studio" scope (CodeMap canvas stays dark in light mode) */
+/* ------------------------------------------------------------------ */
+.studio-dark {
+  --background: 264 22% 9%;
+  --foreground: 270 25% 93%;
+  --border: 264 28% 22%;
+  --neo-panel: 264 24% 12%;
+  --neo-panel-muted: 264 20% 18%;
+  --neo-button: 270 85% 68%;
+  --neo-button-hover: 270 90% 75%;
+  --neo-soft-text: 270 18% 78%;
+  --neo-input-bg: 264 24% 11%;
+  color: hsl(var(--foreground));
+  color-scheme: dark;
+}
+
+/* ------------------------------------------------------------------ */
+/* CodeMap focus / search highlighting                                  */
+/* ------------------------------------------------------------------ */
+.mermaid-container .cm-dim {
+  opacity: 0.14;
+  transition: opacity 0.2s ease;
+}
+.mermaid-container g.node.cm-focus,
+.mermaid-container g.node.cm-neighbor,
+.mermaid-container g.node.cm-match {
+  opacity: 1;
+  transition: opacity 0.2s ease;
+}
+.mermaid-container g.node.cm-focus {
+  filter: drop-shadow(0 0 12px rgba(250, 204, 21, 0.9));
+}
+.mermaid-container g.node.cm-focus :is(rect, circle, polygon, path) {
+  stroke: #facc15 !important;
+  stroke-width: 3.5px !important;
+}
+.mermaid-container g.node.cm-neighbor :is(rect, circle, polygon, path) {
+  stroke: #c084fc !important;
+  stroke-width: 2.5px !important;
+}
+.mermaid-container g.node.cm-match {
+  filter: drop-shadow(0 0 10px rgba(52, 211, 153, 0.85));
+}
+.mermaid-container g.node.cm-match :is(rect, circle, polygon, path) {
+  stroke: #34d399 !important;
+  stroke-width: 3px !important;
+}
+.mermaid-container path.cm-edge-out {
+  stroke: #f59e0b !important;
+  stroke-width: 3.5px !important;
+  opacity: 1;
+}
+.mermaid-container path.cm-edge-in {
+  stroke: #38bdf8 !important;
+  stroke-width: 3.5px !important;
+  opacity: 1;
+}
+.mermaid-container .edgeLabel.cm-edge-out,
+.mermaid-container .edgeLabel.cm-edge-in {
+  opacity: 1;
+  font-weight: 700;
+}
+.mermaid-container g.node.clicked-node {
+  filter: drop-shadow(0 0 16px rgba(250, 204, 21, 1)) brightness(1.15);
+}
+
+/* ------------------------------------------------------------------ */
+/* Theme-aware helpers (high contrast in both light and dark)           */
+/* ------------------------------------------------------------------ */
+.gm-well {
+  border: 2px solid #000;
+  border-radius: 6px;
+  background: hsl(0 0% 100% / 0.75);
+  color: hsl(var(--foreground));
+  box-shadow: 2px 2px 0 #000;
+}
+.dark .gm-well {
+  background: #0c0917;
+}
+.gm-input {
+  border: 2px solid #000;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #0a0a0a;
+  font-size: 12px;
+  font-weight: 500;
+  outline: none;
+}
+.gm-input::placeholder {
+  color: #6b7280;
+}
+.dark .gm-input {
+  background: #150f26;
+  color: #f4f4f5;
+}
+.dark .gm-input::placeholder {
+  color: #a1a1aa;
+}
+.gm-input:focus-visible {
+  box-shadow: 0 0 0 2px hsl(var(--neo-button));
+}
+.gm-code {
+  border: 2px solid #000;
+  border-radius: 6px;
+  background: #0c0917;
+  color: #ede9fe;
+  box-shadow: 2px 2px 0 #000;
+}
+.gm-label {
+  color: #6d28d9;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.dark .gm-label {
+  color: #d8b4fe;
+}
+.gm-title {
+  color: #0a0a0a;
+}
+.dark .gm-title {
+  color: #ffffff;
+}
+.gm-text {
+  color: #27272a;
+}
+.dark .gm-text {
+  color: #e4e4e7;
+}
+.gm-muted {
+  color: #52525b;
+}
+.dark .gm-muted {
+  color: #a1a1aa;
+}
+.gm-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border: 2px solid #000;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  background: hsl(var(--neo-panel-muted));
+  color: hsl(var(--foreground));
+  box-shadow: 2px 2px 0 #000;
+  transition: transform 120ms var(--ease-out), background-color 120ms ease;
+}
+.gm-chip:hover:not(:disabled) {
+  transform: translate(-1px, -1px);
+  background: hsl(var(--neo-button-hover));
+  color: #0a0a0a;
+}
+.gm-chip[aria-pressed='true'],
+.gm-chip[aria-selected='true'] {
+  background: hsl(var(--neo-button));
+  color: #0a0a0a;
+}
+.gm-chip:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.gm-row-selected {
+  background: rgb(168 85 247 / 0.14);
+}
+.dark .gm-row-selected {
+  background: rgb(168 85 247 / 0.16);
+}
+
+/* ------------------------------------------------------------------ */
+/* Overview (OmniDashboard) light-mode contrast remap.                  */
+/* Text written for dark panels is darkened on light panels, but never  */
+/* inside deliberately dark surfaces (code wells, canvases, dark chips). */
+/* ------------------------------------------------------------------ */
+html:not(.dark)
+  .omni-themed
+  :is(.text-white, .text-zinc-100, .text-zinc-200):not(
+    [class*='bg-[#0'],
+    [class*='bg-[#0'] *,
+    [class*='bg-[#1'],
+    [class*='bg-[#1'] *,
+    [class*='bg-purple-9'],
+    [class*='bg-purple-9'] *,
+    [class*='bg-black'],
+    [class*='bg-black'] *
+  ) {
+  color: #0a0a0a;
+}
+html:not(.dark)
+  .omni-themed
+  :is(.text-zinc-300, .text-zinc-400):not(
+    [class*='bg-[#0'] *,
+    [class*='bg-[#1'] *,
+    [class*='bg-purple-9'] *,
+    [class*='bg-black'] *
+  ) {
+  color: #3f3f46;
+}
+html:not(.dark)
+  .omni-themed
+  :is(.text-purple-200, .text-purple-300):not(
+    [class*='bg-[#0'],
+    [class*='bg-[#0'] *,
+    [class*='bg-[#1'],
+    [class*='bg-[#1'] *,
+    [class*='bg-purple-9'],
+    [class*='bg-purple-9'] *,
+    [class*='bg-black'] *
+  ) {
+  color: #6d28d9;
 }

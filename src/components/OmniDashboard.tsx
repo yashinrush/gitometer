@@ -110,7 +110,7 @@ export const OmniDashboard: React.FC<OmniDashboardProps> = ({
   };
 
   return (
-    <div className="mx-auto max-w-5xl px-4 sm:px-8 space-y-16 pb-16">
+    <div className="omni-themed mx-auto max-w-5xl px-4 sm:px-8 space-y-16 pb-16">
       {/* 1. Landing Page Section Header */}
       <div className="text-center space-y-3 pt-2">
         <div className="inline-flex items-center gap-2">
@@ -226,11 +226,8 @@ export const OmniDashboard: React.FC<OmniDashboardProps> = ({
 
             {/* Diagram Preview */}
             <div className="h-44 rounded-md border-2 border-black bg-[#0c0917] overflow-hidden relative shadow-[2px_2px_0_#000]">
-              <div className="absolute inset-0 pointer-events-none scale-75 origin-top-left p-2">
-                <MermaidViewer
-                  mermaidCode={graph.mermaidSource}
-                  isDark={isDark}
-                />
+              <div className="absolute inset-0 pointer-events-none">
+                <MermaidViewer compact mermaidCode={graph.mermaidSource} viewKey={`omni-card:${metadata.fullName}`} isDark={isDark} />
               </div>
               <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#0c0917] via-[#0c0917]/80 to-transparent h-12 flex items-end justify-center pb-2">
                 <span className="text-[11px] font-bold text-purple-300">Interactive Canvas</span>
@@ -357,8 +354,8 @@ export const OmniDashboard: React.FC<OmniDashboardProps> = ({
             text={activeWordmark}
             fontWeight={900}
             fontSize={120}
-            color="#ffffff"
-            accentColor="#c084fc"
+            color={isDark ? '#ffffff' : '#18181b'}
+            accentColor={isDark ? '#c084fc' : '#7c3aed'}
             reveal="letter"
             dashLength={4}
             dashGap={2}
@@ -611,11 +608,8 @@ export const OmniDashboard: React.FC<OmniDashboardProps> = ({
 
           <div className="w-full md:w-96 rounded-lg border-2 border-black bg-[#0c0917] p-3 shadow-[4px_4px_0_#000] relative overflow-hidden">
             <div className="h-56 overflow-hidden relative">
-              <div className="absolute inset-0 pointer-events-none scale-90 origin-top-left">
-                <MermaidViewer
-                  mermaidCode={graph.mermaidSource}
-                  isDark={isDark}
-                />
+              <div className="absolute inset-0 pointer-events-none">
+                <MermaidViewer compact mermaidCode={graph.mermaidSource} viewKey={`omni-feature:${metadata.fullName}`} isDark={isDark} />
               </div>
             </div>
             <div className="pt-2 border-t border-neutral-800 flex justify-between text-[11px] font-bold text-zinc-400">

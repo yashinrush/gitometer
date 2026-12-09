@@ -1,214 +1,357 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
-import mermaid from 'mermaid';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
-  ZoomIn, ZoomOut, RotateCcw, Copy, Check, Download, Maximize2,
-  Minimize2, MousePointer, Hand, AlertCircle, Minus, Plus, ScanSearch
+  Copy, Check, Maximize2, Minimize2, MousePointer, Hand, AlertCircle, Minus, Plus, ScanSearch, RotateCcw, ShieldAlert,
 } from 'lucide-react';
+import { renderMermaidChain } from '../services/mermaidRender';
 
-interface MermaidViewerProps {
+export interface MermaidViewerProps {
   mermaidCode: string;
+  /** Alternative sources tried in order when `mermaidCode` fails to parse/render. */
+  fallbackSources?: string[];
+  /** Identity of the diagram (repo + view). View resets & auto-fits only when this changes. */
+  viewKey?: string;
   isDark?: boolean;
-  onNodeClick?: (nodeId: string) => void;
+  zoomEnabled?: boolean;
+  /** Called with the Mermaid vertex id (e.g. `node_api_router`). */
+  onNodeClick?: (mermaidNodeId: string) => void;
+  /** Mermaid vertex id to focus: its incoming/outgoing edges are highlighted, the rest dimmed. */
+  focusNodeId?: string | null;
+  /** Search matches (Mermaid vertex ids). `null` = search inactive. */
+  matchNodeIds?: Set<string> | null;
+  /** Preview mode: canvas only (no ribbon/toolbar/shortcuts), fills its parent, auto-fits. */
+  compact?: boolean;
 }
 
-let mermaidInitialized = false;
+interface ViewState {
+  scale: number;
+  x: number;
+  y: number;
+}
+
+const MIN_SCALE = 0.15;
+const MAX_SCALE = 4;
+const DRAG_THRESHOLD = 5;
+const clampScale = (s: number) => Math.min(Math.max(s, MIN_SCALE), MAX_SCALE);
+
+/** Extract [from, to] Mermaid vertex ids from an edge `data-id` like `L_node_a_node_b_0`. */
+function parseEdgeEndpoints(edgeEl: Element, nodeIds: Set<string>): [string, string] | null {
+  // Older Mermaid versions: classes LS-<from> LE-<to>
+  const cls = edgeEl.getAttribute('class') || '';
+  const ls = cls.match(/\bLS-(\S+)/)?.[1];
+  const le = cls.match(/\bLE-(\S+)/)?.[1];
+  if (ls && le && nodeIds.has(ls) && nodeIds.has(le)) return [ls, le];
+
+  const raw = edgeEl.getAttribute('data-id') || edgeEl.id || '';
+  const body = raw.replace(/^.*?\bL[_-]/, '').replace(/[_-]\d+$/, '');
+  for (const from of nodeIds) {
+    if (body.startsWith(`${from}_`)) {
+      const to = body.slice(from.length + 1);
+      if (nodeIds.has(to)) return [from, to];
+    }
+  }
+  return null;
+}
+
+function vertexIdOf(el: Element): string {
+  const dataId = el.getAttribute('data-id');
+  if (dataId) return dataId;
+  return el.id.match(/flowchart-(.+)-\d+$/)?.[1] ?? el.id;
+}
 
 export const MermaidViewer: React.FC<MermaidViewerProps> = ({
   mermaidCode,
-  isDark = true,
+  fallbackSources = [],
+  viewKey = '',
+  zoomEnabled = true,
   onNodeClick,
+  focusNodeId = null,
+  matchNodeIds = null,
+  compact = false,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const svgWrapperRef = useRef<HTMLDivElement>(null);
 
-  const [scale, setScale] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [view, setView] = useState<ViewState>({ scale: 0.85, x: 0, y: 0 });
+  const viewRef = useRef(view);
+  viewRef.current = view;
+
   const [isDragging, setIsDragging] = useState(false);
-  const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
+  const dragRef = useRef<{ startX: number; startY: number; originX: number; originY: number; moved: boolean } | null>(null);
+  const suppressClickRef = useRef(false);
+
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [panMode, setPanMode] = useState(true);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [svgHtml, setSvgHtml] = useState<string>('');
   const [isRendering, setIsRendering] = useState(false);
+  const [renderLevel, setRenderLevel] = useState(0);
+  const [renderErrors, setRenderErrors] = useState<string[]>([]);
 
-  // Initialize Mermaid with GitDiagram Theme Variables
-  useEffect(() => {
-    if (!mermaidInitialized) {
-      mermaid.initialize({
-        startOnLoad: false,
-        theme: 'dark',
-        themeVariables: {
-          darkMode: true,
-          fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif",
-          fontSize: '13px',
-          primaryColor: '#1a1338',
-          primaryBorderColor: '#A855F7',
-          primaryTextColor: '#F4F4F5',
-          lineColor: '#C084FC',
-          secondaryColor: '#261b4d',
-          tertiaryColor: '#342468',
-          background: '#070512',
-          edgeLabelBackground: '#0e0b24',
-          clusterBkg: '#120d2c',
-          clusterBorder: '#6d28d9',
-          titleColor: '#e2d9f3',
-          nodeBorder: '#7c3aed',
-          mainBkg: '#1a1338',
-        },
-        flowchart: { curve: 'basis', htmlLabels: true, useMaxWidth: false },
-        securityLevel: 'loose',
-      });
-      mermaidInitialized = true;
-    }
-  }, []);
+  const renderSeqRef = useRef(0);
+  const lastViewKeyRef = useRef<string | null>(null);
+  const pendingFitRef = useRef(true);
 
-  // Render diagram
+  // A new repository / perspective → fit once the next render lands.
+  if (lastViewKeyRef.current !== viewKey) {
+    lastViewKeyRef.current = viewKey;
+    pendingFitRef.current = true;
+  }
+
+  /* ---------------- Rendering with stale-guard + fallback ladder ---------------- */
+  const fallbackKey = fallbackSources.join('\u0000');
   useEffect(() => {
     if (!mermaidCode) return;
+    const seq = ++renderSeqRef.current;
     setIsRendering(true);
     setError(null);
 
-    const doRender = async () => {
-      try {
-        const id = `mermaid-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-        const { svg } = await mermaid.render(id, mermaidCode);
+    renderMermaidChain([mermaidCode, ...fallbackSources])
+      .then(({ svg, level, errors }) => {
+        if (seq !== renderSeqRef.current) return; // a newer diagram superseded this one
         setSvgHtml(svg);
-        // Reset scale on new diagram
-        setScale(0.85);
-        setPan({ x: 0, y: 0 });
-      } catch (err: any) {
-        console.error('Mermaid render error:', err);
-        setError('Failed to render diagram. Check Mermaid source syntax.');
-      } finally {
-        setIsRendering(false);
-      }
-    };
-    doRender();
-  }, [mermaidCode]);
+        setRenderLevel(level);
+        setRenderErrors(errors);
+      })
+      .catch((err: Error) => {
+        if (seq !== renderSeqRef.current) return;
+        console.error('Mermaid render failed at every fallback level:', err);
+        setError(err.message || 'Failed to render diagram.');
+      })
+      .finally(() => {
+        if (seq === renderSeqRef.current) setIsRendering(false);
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mermaidCode, fallbackKey]);
 
-  // Attach interactive node click listeners and style clickable nodes
+  /* ---------------- Fit / reset ---------------- */
+  const computeFit = useCallback((): ViewState | null => {
+    const container = containerRef.current;
+    const svgEl = svgWrapperRef.current?.querySelector('svg');
+    if (!container || !svgEl) return null;
+    const vb = svgEl.viewBox?.baseVal;
+    const w = vb && vb.width > 0 ? vb.width : svgEl.getBoundingClientRect().width / viewRef.current.scale;
+    const h = vb && vb.height > 0 ? vb.height : svgEl.getBoundingClientRect().height / viewRef.current.scale;
+    if (!w || !h) return null;
+    const rect = container.getBoundingClientRect();
+    const pad = 56;
+    const fit = Math.min((rect.width - pad) / w, (rect.height - pad) / h, 1.25);
+    return { scale: clampScale(fit), x: 0, y: 0 };
+  }, []);
+
+  const handleFit = useCallback(() => {
+    const next = computeFit();
+    if (next) setView(next);
+  }, [computeFit]);
+
+  const handleReset = () => setView({ scale: 1, x: 0, y: 0 });
+
+  // Normalize injected SVG sizing, then auto-fit if this is a new diagram identity.
+  useLayoutEffect(() => {
+    const svgEl = svgWrapperRef.current?.querySelector('svg');
+    if (!svgEl) return;
+    const vb = svgEl.viewBox?.baseVal;
+    if (vb && vb.width > 0 && vb.height > 0) {
+      svgEl.style.maxWidth = 'none';
+      svgEl.style.width = `${vb.width}px`;
+      svgEl.style.height = `${vb.height}px`;
+    }
+    if (pendingFitRef.current) {
+      pendingFitRef.current = false;
+      const next = computeFit();
+      if (next) setView(next);
+    }
+  }, [svgHtml, computeFit]);
+
+  /* ---------------- Wheel zoom (non-passive, cursor-anchored) ---------------- */
   useEffect(() => {
-    if (!containerRef.current || !svgHtml || !onNodeClick) return;
-    const nodes = containerRef.current.querySelectorAll('.node');
-    const handlers: Array<{ el: Element; fn: EventListener }> = [];
+    const el = containerRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!zoomEnabled || compact) return;
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const px = e.clientX - rect.left - rect.width / 2;
+      const py = e.clientY - rect.top - rect.height / 2;
+      const prev = viewRef.current;
+      const factor = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0018));
+      const scale = clampScale(prev.scale * factor);
+      const k = scale / prev.scale;
+      setView({ scale, x: px - (px - prev.x) * k, y: py - (py - prev.y) * k });
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [zoomEnabled, compact]);
 
-    nodes.forEach((node) => {
-      const fn: EventListener = (e) => {
-        e.stopPropagation();
-        const rawId = node.id || (node as HTMLElement).dataset.id || '';
-        onNodeClick(rawId);
-
-        // Visual click feedback
-        node.classList.add('clicked-node');
-        setTimeout(() => node.classList.remove('clicked-node'), 400);
-      };
-      node.addEventListener('click', fn);
-      (node as HTMLElement).style.cursor = 'pointer';
-      handlers.push({ el: node, fn });
+  const zoomBy = (factor: number) =>
+    setView((v) => {
+      const scale = clampScale(v.scale * factor);
+      const k = scale / v.scale;
+      return { scale, x: v.x * k, y: v.y * k };
     });
 
-    return () => {
-      handlers.forEach(({ el, fn }) => el.removeEventListener('click', fn));
-    };
-  }, [svgHtml, onNodeClick]);
-
-  // Zoom controls
-  const handleZoomIn = () => setScale((p) => Math.min(p + 0.15, 4));
-  const handleZoomOut = () => setScale((p) => Math.max(p - 0.15, 0.2));
-  const handleFit = () => {
-    if (!containerRef.current || !svgWrapperRef.current) return;
-    const container = containerRef.current.getBoundingClientRect();
-    const svgEl = svgWrapperRef.current.querySelector('svg');
-    if (!svgEl) return;
-    const svgW = svgEl.scrollWidth || svgEl.getBoundingClientRect().width;
-    const svgH = svgEl.scrollHeight || svgEl.getBoundingClientRect().height;
-    const padding = 40;
-    const fitScale = Math.min(
-      (container.width - padding) / svgW,
-      (container.height - padding) / svgH,
-      1
-    );
-    setScale(Math.max(0.3, fitScale));
-    setPan({ x: 0, y: 0 });
-  };
-
-  // Wheel-to-zoom
-  const handleWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
-    if (!panMode) return;
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.12 : 0.9;
-    setScale((p) => Math.min(Math.max(p * factor, 0.2), 4));
-  }, [panMode]);
-
-  // Mouse pan / drag
+  /* ---------------- Drag to pan ---------------- */
   const handleMouseDown = (e: React.MouseEvent) => {
-    if (!panMode || e.button !== 0) return;
-    e.preventDefault();
-    setIsDragging(true);
-    setDragStart({ x: e.clientX - pan.x, y: e.clientY - pan.y });
+    if (e.button !== 0) return;
+    suppressClickRef.current = false;
+    dragRef.current = { startX: e.clientX, startY: e.clientY, originX: view.x, originY: view.y, moved: false };
+    if (panMode) setIsDragging(true);
   };
   const handleMouseMove = (e: React.MouseEvent) => {
-    if (!isDragging) return;
-    setPan({ x: e.clientX - dragStart.x, y: e.clientY - dragStart.y });
+    const d = dragRef.current;
+    if (!d) return;
+    const dx = e.clientX - d.startX;
+    const dy = e.clientY - d.startY;
+    if (!d.moved && Math.hypot(dx, dy) > DRAG_THRESHOLD) d.moved = true;
+    if (panMode && d.moved) setView((v) => ({ ...v, x: d.originX + dx, y: d.originY + dy }));
   };
-  const handleMouseUp = () => setIsDragging(false);
+  const endDrag = () => {
+    if (dragRef.current?.moved) suppressClickRef.current = true;
+    dragRef.current = null;
+    setIsDragging(false);
+  };
 
-  // Keyboard shortcut (F / Esc for fullscreen)
-  useEffect(() => {
-    const fn = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isFullscreen) setIsFullscreen(false);
-      if (e.key === 'f' || e.key === 'F') {
-        const activeTag = (document.activeElement?.tagName || '').toLowerCase();
-        if (activeTag !== 'input' && activeTag !== 'textarea') {
-          setIsFullscreen((p) => !p);
+  /* ---------------- Node clicks (delegated) ---------------- */
+  const handleCanvasClick = (e: React.MouseEvent) => {
+    const nodeEl = (e.target as Element).closest?.('g.node');
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      if (nodeEl) e.preventDefault(); // block Mermaid's link navigation after a drag
+      return;
+    }
+    if (!nodeEl) return;
+    // Mermaid wraps linked nodes in <a>; we open links ourselves (new tab) instead of navigating away.
+    e.preventDefault();
+    e.stopPropagation();
+    onNodeClick?.(vertexIdOf(nodeEl));
+    nodeEl.classList.add('clicked-node');
+    window.setTimeout(() => nodeEl.classList.remove('clicked-node'), 400);
+  };
+
+  /* ---------------- Highlighting: focus edges / search matches ---------------- */
+  const matchKey = matchNodeIds ? [...matchNodeIds].sort().join('|') : null;
+  useLayoutEffect(() => {
+    const root = svgWrapperRef.current;
+    if (!root || !svgHtml) return;
+    const CLASSES = ['cm-dim', 'cm-focus', 'cm-neighbor', 'cm-match', 'cm-edge-in', 'cm-edge-out'];
+    root.querySelectorAll(CLASSES.map((c) => `.${c}`).join(',')).forEach((el) => el.classList.remove(...CLASSES));
+    root.classList.toggle('cm-has-focus', Boolean(focusNodeId) || matchNodeIds !== null);
+
+    const nodeEls = new Map<string, Element>();
+    root.querySelectorAll('g.node').forEach((n) => nodeEls.set(vertexIdOf(n), n));
+    const nodeIds = new Set(nodeEls.keys());
+
+    const edgeEls = Array.from(root.querySelectorAll('path[data-edge="true"], path.flowchart-link'));
+    const edgeInfo = edgeEls.map((el) => ({ el, ends: parseEdgeEndpoints(el, nodeIds), id: el.getAttribute('data-id') }));
+    const labelsById = new Map<string, Element>();
+    root.querySelectorAll('g.edgeLabel').forEach((g) => {
+      const id = g.querySelector('[data-id]')?.getAttribute('data-id');
+      if (id) labelsById.set(id, g);
+    });
+    const mark = (edge: (typeof edgeInfo)[number], cls: string) => {
+      edge.el.classList.add(cls);
+      if (edge.id) labelsById.get(edge.id)?.classList.add(cls);
+    };
+
+    if (focusNodeId && nodeIds.has(focusNodeId)) {
+      const neighbors = new Set<string>();
+      for (const edge of edgeInfo) {
+        if (!edge.ends) {
+          mark(edge, 'cm-dim');
+          continue;
+        }
+        const [from, to] = edge.ends;
+        if (from === focusNodeId) {
+          mark(edge, 'cm-edge-out');
+          neighbors.add(to);
+        } else if (to === focusNodeId) {
+          mark(edge, 'cm-edge-in');
+          neighbors.add(from);
+        } else {
+          mark(edge, 'cm-dim');
         }
       }
+      nodeEls.forEach((el, id) => {
+        el.classList.add(id === focusNodeId ? 'cm-focus' : neighbors.has(id) ? 'cm-neighbor' : 'cm-dim');
+      });
+    } else if (matchNodeIds) {
+      nodeEls.forEach((el, id) => el.classList.add(matchNodeIds.has(id) ? 'cm-match' : 'cm-dim'));
+      for (const edge of edgeInfo) {
+        const keep = edge.ends && matchNodeIds.has(edge.ends[0]) && matchNodeIds.has(edge.ends[1]);
+        if (!keep) mark(edge, 'cm-dim');
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [svgHtml, focusNodeId, matchKey]);
+
+  /* ---------------- Keyboard: F fullscreen, Esc exit, 0 fit ---------------- */
+  useEffect(() => {
+    if (compact) return; // previews must not react to global shortcuts
+    const fn = (e: KeyboardEvent) => {
+      const tag = (document.activeElement?.tagName || '').toLowerCase();
+      const typing = tag === 'input' || tag === 'textarea' || (document.activeElement as HTMLElement | null)?.isContentEditable;
+      if (e.key === 'Escape' && isFullscreen) setIsFullscreen(false);
+      if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === 'f' || e.key === 'F') setIsFullscreen((p) => !p);
+      if (e.key === '0') handleFit();
     };
     window.addEventListener('keydown', fn);
     return () => window.removeEventListener('keydown', fn);
-  }, [isFullscreen]);
+  }, [isFullscreen, handleFit, compact]);
 
-  // Copy Mermaid
+  // Re-fit after entering/leaving fullscreen (container size changes).
+  useEffect(() => {
+    const t = window.setTimeout(handleFit, 60);
+    return () => window.clearTimeout(t);
+  }, [isFullscreen, handleFit]);
+
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(mermaidCode);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    } catch {}
+    } catch {
+      // clipboard unavailable
+    }
   };
 
-  // Export SVG directly
-  const handleExportSvg = () => {
-    if (!svgHtml) return;
-    const blob = new Blob([svgHtml], { type: 'image/svg+xml' });
-    const url = URL.createObjectURL(blob);
-    const a = Object.assign(document.createElement('a'), { href: url, download: 'architecture-diagram.svg' });
-    a.click();
-    URL.revokeObjectURL(url);
+  const retry = () => {
+    setError(null);
+    setSvgHtml('');
+    renderSeqRef.current++;
+    const seq = renderSeqRef.current;
+    setIsRendering(true);
+    renderMermaidChain([mermaidCode, ...fallbackSources])
+      .then(({ svg, level, errors }) => {
+        if (seq !== renderSeqRef.current) return;
+        setSvgHtml(svg);
+        setRenderLevel(level);
+        setRenderErrors(errors);
+      })
+      .catch((err: Error) => seq === renderSeqRef.current && setError(err.message))
+      .finally(() => seq === renderSeqRef.current && setIsRendering(false));
   };
 
   return (
     <div
       className={`relative w-full border-2 border-black overflow-hidden flex flex-col transition-all duration-300 ${
-        isFullscreen
+        compact
+          ? 'h-full border-none rounded-none'
+          : isFullscreen
           ? 'fixed inset-0 z-[100] w-screen h-screen rounded-none border-none'
-          : 'rounded-xl min-h-[580px]'
+          : 'rounded-xl h-[620px]'
       }`}
-      style={{ background: '#070512', boxShadow: '4px 4px 0 #000' }}
+      style={{ background: '#070512', boxShadow: compact ? 'none' : '4px 4px 0 #000' }}
     >
       {/* Top Header / Mode Ribbon */}
-      <div
-        className="border-b-2 border-black px-3.5 py-2.5 flex items-center justify-between gap-3 z-20 shrink-0 bg-[#0e0a24]"
-      >
-        {/* Left: Mode toggles */}
+      <div className={`${compact ? 'hidden' : 'flex'} border-b-2 border-black px-3.5 py-2.5 items-center justify-between gap-3 z-20 shrink-0 bg-[#0e0a24]`}>
         <div className="flex items-center gap-1.5">
           <div className="flex items-center bg-[#150f38] border border-[#302166] rounded-md overflow-hidden">
             <button
               onClick={() => setPanMode(true)}
               title="Pan / Navigation mode"
               className={`p-1.5 sm:px-2.5 sm:py-1.5 text-xs font-bold flex items-center gap-1.5 transition-colors ${
-                panMode ? 'bg-purple-600 text-white shadow-sm' : 'text-zinc-400 hover:text-white'
+                panMode ? 'bg-purple-600 text-white shadow-sm' : 'text-zinc-300 hover:text-white'
               }`}
             >
               <Hand className="w-3.5 h-3.5" />
@@ -218,7 +361,7 @@ export const MermaidViewer: React.FC<MermaidViewerProps> = ({
               onClick={() => setPanMode(false)}
               title="Select / Inspect mode"
               className={`p-1.5 sm:px-2.5 sm:py-1.5 text-xs font-bold flex items-center gap-1.5 transition-colors ${
-                !panMode ? 'bg-purple-600 text-white shadow-sm' : 'text-zinc-400 hover:text-white'
+                !panMode ? 'bg-purple-600 text-white shadow-sm' : 'text-zinc-300 hover:text-white'
               }`}
             >
               <MousePointer className="w-3.5 h-3.5" />
@@ -226,26 +369,33 @@ export const MermaidViewer: React.FC<MermaidViewerProps> = ({
             </button>
           </div>
 
-          <div className="hidden sm:flex items-center text-[10px] font-mono text-zinc-500 pl-2">
-            <span>Scroll to zoom • Drag to pan</span>
+          <div className="hidden md:flex items-center text-[10px] font-mono text-zinc-400 pl-2">
+            <span>{zoomEnabled ? 'Scroll to zoom • ' : ''}Drag to pan • Click node to inspect • 0 = fit</span>
           </div>
+          {renderLevel > 0 && (
+            <span
+              title={`Original diagram failed to render; showing simplified fallback (level ${renderLevel}).\n${renderErrors.join('\n')}`}
+              className="ml-1 inline-flex items-center gap-1 rounded border border-amber-500/60 bg-amber-950/60 px-1.5 py-0.5 text-[10px] font-bold text-amber-300"
+            >
+              <ShieldAlert className="w-3 h-3" />
+              Safe mode L{renderLevel}
+            </span>
+          )}
         </div>
 
-        {/* Right: Quick actions */}
         <div className="flex items-center gap-1.5">
           <button
             onClick={handleCopy}
             title="Copy Mermaid source"
-            className="p-1.5 sm:px-2.5 sm:py-1.5 rounded-md bg-[#150f38] border border-[#302166] text-xs font-bold text-zinc-300 hover:text-white transition-colors flex items-center gap-1"
+            className="p-1.5 sm:px-2.5 sm:py-1.5 rounded-md bg-[#150f38] border border-[#302166] text-xs font-bold text-zinc-200 hover:text-white transition-colors flex items-center gap-1"
           >
             {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
             <span className="hidden sm:inline">{copied ? 'Copied' : 'Copy'}</span>
           </button>
-
           <button
             onClick={() => setIsFullscreen((p) => !p)}
             title="Toggle fullscreen (F)"
-            className="p-1.5 sm:px-2.5 sm:py-1.5 rounded-md bg-[#150f38] border border-[#302166] text-xs font-bold text-zinc-300 hover:text-white transition-colors flex items-center gap-1"
+            className="p-1.5 sm:px-2.5 sm:py-1.5 rounded-md bg-[#150f38] border border-[#302166] text-xs font-bold text-zinc-200 hover:text-white transition-colors flex items-center gap-1"
           >
             {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
             <span className="hidden sm:inline">{isFullscreen ? 'Exit' : 'Full'}</span>
@@ -256,81 +406,82 @@ export const MermaidViewer: React.FC<MermaidViewerProps> = ({
       {/* Main Canvas Viewport */}
       <div
         ref={containerRef}
-        className={`flex-1 relative overflow-hidden select-none ${
+        className={`mermaid-container flex-1 relative overflow-hidden select-none ${
           panMode ? (isDragging ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-default'
         }`}
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
-        onMouseUp={handleMouseUp}
-        onMouseLeave={handleMouseUp}
-        onWheel={handleWheel}
+        onMouseUp={endDrag}
+        onMouseLeave={endDrag}
+        onClickCapture={handleCanvasClick}
       >
-        {/* Floating GitDiagram-Style PanZoom Toolbar */}
-        <div className="pointer-events-none absolute top-3.5 right-3.5 z-20 flex items-center gap-2">
+        {/* Floating PanZoom Toolbar */}
+        <div className={`pointer-events-none absolute top-3.5 right-3.5 z-20 items-center gap-2 ${compact ? 'hidden' : 'flex'}`} onMouseDown={(e) => e.stopPropagation()}>
           <div className="pointer-events-auto flex items-center overflow-hidden rounded-full border border-black/30 bg-[#120d31]/90 shadow-[0_10px_30px_rgba(0,0,0,0.5)] ring-1 ring-white/10 backdrop-blur-md">
-            <button
-              type="button"
-              aria-label="Zoom out"
-              onClick={handleZoomOut}
-              className="flex h-9 w-9 items-center justify-center text-zinc-200 hover:bg-white/10 active:scale-95 transition-all"
-            >
+            <button type="button" aria-label="Zoom out" onClick={() => zoomBy(1 / 1.2)} className="flex h-9 w-9 items-center justify-center text-zinc-100 hover:bg-white/10 active:scale-95 transition-all">
               <Minus size={15} />
             </button>
-            <div className="min-w-14 border-x border-white/10 px-2.5 text-center text-[11px] font-mono font-bold tracking-wider text-purple-300">
-              {Math.round(scale * 100)}%
+            <div className="min-w-14 border-x border-white/10 px-2.5 text-center text-[11px] font-mono font-bold tracking-wider text-purple-200">
+              {Math.round(view.scale * 100)}%
             </div>
-            <button
-              type="button"
-              aria-label="Zoom in"
-              onClick={handleZoomIn}
-              className="flex h-9 w-9 items-center justify-center text-zinc-200 hover:bg-white/10 active:scale-95 transition-all"
-            >
+            <button type="button" aria-label="Zoom in" onClick={() => zoomBy(1.2)} className="flex h-9 w-9 items-center justify-center text-zinc-100 hover:bg-white/10 active:scale-95 transition-all">
               <Plus size={15} />
             </button>
           </div>
-
           <button
             type="button"
             onClick={handleFit}
-            className="pointer-events-auto inline-flex h-9 items-center gap-1.5 rounded-full border border-black/30 bg-[#120d31]/90 px-3 text-[11px] font-bold tracking-wider text-purple-200 uppercase shadow-[0_10px_30px_rgba(0,0,0,0.5)] ring-1 ring-white/10 backdrop-blur-md hover:bg-[#1a1442] active:scale-95 transition-all"
+            title="Fit diagram to screen (0)"
+            className="pointer-events-auto inline-flex h-9 items-center gap-1.5 rounded-full border border-black/30 bg-[#120d31]/90 px-3 text-[11px] font-bold tracking-wider text-purple-100 uppercase shadow-[0_10px_30px_rgba(0,0,0,0.5)] ring-1 ring-white/10 backdrop-blur-md hover:bg-[#1a1442] active:scale-95 transition-all"
           >
             <ScanSearch size={14} />
             Fit
           </button>
+          <button
+            type="button"
+            onClick={handleReset}
+            title="Reset view to 100%"
+            aria-label="Reset view"
+            className="pointer-events-auto inline-flex h-9 w-9 items-center justify-center rounded-full border border-black/30 bg-[#120d31]/90 text-purple-100 shadow-[0_10px_30px_rgba(0,0,0,0.5)] ring-1 ring-white/10 backdrop-blur-md hover:bg-[#1a1442] active:scale-95 transition-all"
+          >
+            <RotateCcw size={14} />
+          </button>
         </div>
 
-        {/* Loading Spinner */}
-        {isRendering && (
+        {isRendering && !svgHtml && (
           <div className="absolute inset-0 flex items-center justify-center z-10 bg-[#070512]/80 backdrop-blur-sm">
             <div className="flex flex-col items-center gap-3">
               <div className="w-8 h-8 border-2 border-purple-500 border-t-transparent rounded-full animate-spin" />
-              <p className="text-xs text-purple-300 font-mono tracking-wide">Compiling Mermaid vectors...</p>
+              <p className="text-xs text-purple-200 font-mono tracking-wide">Compiling Mermaid vectors...</p>
             </div>
           </div>
         )}
+        {isRendering && svgHtml && (
+          <div className="absolute bottom-3 left-3 z-20 flex items-center gap-2 rounded-full border border-purple-500/40 bg-black/70 px-3 py-1 text-[10px] font-mono text-purple-200">
+            <div className="w-3 h-3 border-2 border-purple-400 border-t-transparent rounded-full animate-spin" />
+            Updating diagram…
+          </div>
+        )}
 
-        {/* Error Notification */}
         {error && !isRendering && (
           <div className="absolute inset-0 flex items-center justify-center z-10 p-6">
-            <div className="neo-card p-6 bg-[#1a0e1c] border-2 border-rose-500/60 max-w-md text-center space-y-3">
+            <div className="p-6 rounded-xl bg-[#1a0e1c] border-2 border-rose-500/60 max-w-md text-center space-y-3 shadow-[4px_4px_0_#000]">
               <AlertCircle className="w-8 h-8 text-rose-400 mx-auto" />
-              <p className="text-sm text-rose-200 font-bold">{error}</p>
-              <button
-                onClick={() => setSvgHtml('')}
-                className="px-3 py-1.5 rounded bg-rose-950 text-rose-300 text-xs font-bold border border-rose-800"
-              >
-                Dismiss
+              <p className="text-sm text-rose-100 font-bold">Diagram could not be rendered</p>
+              <p className="text-xs text-rose-200/80 font-mono break-words">{error}</p>
+              <button onClick={retry} className="px-3 py-1.5 rounded bg-rose-900 text-rose-100 text-xs font-bold border border-rose-700 hover:bg-rose-800">
+                Retry render
               </button>
             </div>
           </div>
         )}
 
-        {/* SVG Container with Pan & Zoom Transform */}
         {svgHtml && !error && (
           <div
             ref={svgWrapperRef}
+            data-diagram-canvas
             style={{
-              transform: `translate(${pan.x}px, ${pan.y}px) scale(${scale})`,
+              transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`,
               transformOrigin: 'center center',
               transition: isDragging ? 'none' : 'transform 70ms ease-out',
             }}
@@ -340,10 +491,10 @@ export const MermaidViewer: React.FC<MermaidViewerProps> = ({
         )}
       </div>
 
-      {/* Fullscreen exit hint */}
       {isFullscreen && (
-        <div className="absolute top-16 left-1/2 -translate-x-1/2 px-4 py-1.5 rounded-full border border-purple-500/40 bg-black/75 backdrop-blur text-xs text-purple-200 font-medium pointer-events-none shadow-xl">
-          Press <kbd className="font-mono bg-purple-900/60 px-1.5 py-0.5 rounded text-white border border-purple-500/40">F</kbd> or <kbd className="font-mono bg-purple-900/60 px-1.5 py-0.5 rounded text-white border border-purple-500/40">Esc</kbd> to exit fullscreen
+        <div className="absolute top-16 left-1/2 -translate-x-1/2 px-4 py-1.5 rounded-full border border-purple-500/40 bg-black/75 backdrop-blur text-xs text-purple-100 font-medium pointer-events-none shadow-xl">
+          Press <kbd className="font-mono bg-purple-900/60 px-1.5 py-0.5 rounded text-white border border-purple-500/40">F</kbd> or{' '}
+          <kbd className="font-mono bg-purple-900/60 px-1.5 py-0.5 rounded text-white border border-purple-500/40">Esc</kbd> to exit fullscreen
         </div>
       )}
     </div>

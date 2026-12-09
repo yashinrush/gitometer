@@ -134,6 +134,60 @@ export async function exportMermaidSvgAsPng(
   }
 }
 
+/**
+ * High-resolution PNG from standalone SVG markup (e.g. from `renderExportSvg`).
+ * Uses a data: URL so the browser treats the image as same-origin.
+ */
+export async function exportSvgMarkupAsPng(
+  svgMarkup: string,
+  options: { isDark?: boolean; repository?: string; filename?: string; scale?: number } = {}
+): Promise<void> {
+  const { isDark = true, repository = 'repository' } = options;
+  const doc = new DOMParser().parseFromString(svgMarkup, 'image/svg+xml');
+  const svg = doc.documentElement as unknown as SVGSVGElement;
+  if (!svg || svg.nodeName.toLowerCase() !== 'svg') throw new Error('Invalid SVG markup.');
+
+  const vb = (svg.getAttribute('viewBox') || '').split(/[\s,]+/).map(Number);
+  const width = vb.length === 4 && vb[2] > 0 ? vb[2] : parseFloat(svg.getAttribute('width') || '0');
+  const height = vb.length === 4 && vb[3] > 0 ? vb[3] : parseFloat(svg.getAttribute('height') || '0');
+  if (!(width > 0 && height > 0)) throw new Error('Diagram has no exportable dimensions.');
+
+  const scale = Math.min(
+    options.scale ?? PNG_EXPORT_SCALE,
+    MAX_PNG_EXPORT_DIMENSION / width,
+    MAX_PNG_EXPORT_DIMENSION / height,
+    Math.sqrt(MAX_PNG_EXPORT_PIXELS / (width * height))
+  );
+
+  svg.setAttribute('xmlns', SVG_NS);
+  svg.setAttribute('width', String(Math.ceil(width * scale)));
+  svg.setAttribute('height', String(Math.ceil(height * scale)));
+  svg.style.removeProperty('max-width');
+  const serialized = new XMLSerializer().serializeToString(svg);
+  const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(serialized)}`;
+
+  const image = await loadSvgImage(dataUrl);
+  const footerHeight = 44;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.floor(width * scale));
+  canvas.height = Math.max(1, Math.floor((height + footerHeight) * scale));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Unable to create image export canvas.');
+
+  ctx.fillStyle = isDark ? '#070512' : '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.scale(scale, scale);
+  ctx.drawImage(image, 0, 0, width, height);
+  ctx.fillStyle = isDark ? 'rgba(255, 255, 255, 0.65)' : 'rgba(0, 0, 0, 0.65)';
+  ctx.font = '600 13px Arial, Helvetica, sans-serif';
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`Gitometer • CodeMap: ${repository}`, width - 16, height + footerHeight / 2);
+
+  const blob = await encodeCanvasAsPng(canvas);
+  downloadBlob(blob, options.filename ?? `${repository.replace(/[/\\?%*:|"<>]/g, '_')}_architecture.png`);
+}
+
 export function getReadmePictureMarkdown(repository: string): string {
   const parts = repository.split('/');
   const owner = parts[0] || 'owner';

@@ -12,9 +12,12 @@ interface StatsBarProps {
   metadata: RepoMetadata;
   stats: IngestStats;
   graph: ArchitectureGraph;
+  /** Branch / tag picker rendered next to repo stats. */
+  refSlot?: React.ReactNode;
+  warnings?: string[];
 }
 
-export const StatsBar: React.FC<StatsBarProps> = ({ metadata, stats, graph }) => {
+export const StatsBar: React.FC<StatsBarProps> = ({ metadata, stats, graph, refSlot, warnings = [] }) => {
   const formattedTokens =
     stats.tokenCount > 1000
       ? `${(stats.tokenCount / 1000).toFixed(1)}k`
@@ -53,14 +56,15 @@ export const StatsBar: React.FC<StatsBarProps> = ({ metadata, stats, graph }) =>
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="h-9 border-2 border-black bg-[hsl(var(--neo-panel-muted))] text-white px-3 text-xs font-bold rounded flex items-center gap-1.5 shadow-[2px_2px_0_#000]">
-            <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400" />
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {refSlot}
+          <div className="h-9 border-2 border-black bg-[hsl(var(--neo-panel-muted))] text-neutral-900 dark:text-white px-3 text-xs font-bold rounded flex items-center gap-1.5 shadow-[2px_2px_0_#000]">
+            <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-400" />
             <span>{metadata.stars.toLocaleString()}</span>
           </div>
 
-          <div className="h-9 border-2 border-black bg-[hsl(var(--neo-panel-muted))] text-white px-3 text-xs font-bold rounded flex items-center gap-1.5 shadow-[2px_2px_0_#000]">
-            <GitFork className="w-3.5 h-3.5 text-sky-400" />
+          <div className="h-9 border-2 border-black bg-[hsl(var(--neo-panel-muted))] text-neutral-900 dark:text-white px-3 text-xs font-bold rounded flex items-center gap-1.5 shadow-[2px_2px_0_#000]">
+            <GitFork className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
             <span>{metadata.forks.toLocaleString()}</span>
           </div>
 
@@ -68,13 +72,21 @@ export const StatsBar: React.FC<StatsBarProps> = ({ metadata, stats, graph }) =>
             href={metadata.htmlUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="browse-muted-button inline-flex h-9 items-center gap-1.5 rounded-md px-3 text-xs font-bold !text-white"
+            className="browse-muted-button inline-flex h-9 items-center gap-1.5 rounded-md px-3 text-xs font-bold"
           >
             <span>GitHub</span>
             <ExternalLink className="w-3.5 h-3.5" />
           </a>
         </div>
       </div>
+
+      {warnings.length > 0 && (
+        <div role="status" className="mt-3 rounded-md border-2 border-black bg-amber-200 px-3 py-2 text-xs font-semibold text-black shadow-[2px_2px_0_#000] space-y-0.5">
+          {warnings.map((w) => (
+            <div key={w}>⚠ {w}</div>
+          ))}
+        </div>
+      )}
 
       {/* Metrics Row in Neo Style */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-3">

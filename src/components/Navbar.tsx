@@ -1,5 +1,5 @@
 import React from 'react';
-import { Settings, Moon, Sun } from 'lucide-react';
+import { Settings, Moon, Sun, History } from 'lucide-react';
 import type { ActiveTab } from '../types';
 import PillNav from './PillNav';
 import PixelSwap from './PixelSwap';
@@ -10,6 +10,10 @@ interface NavbarProps {
   openSettings: () => void;
   isDark: boolean;
   setIsDark: (dark: boolean) => void;
+  onOpenHistory?: () => void;
+  historyCount?: number;
+  /** Extra status widgets (e.g. GitHub rate-limit pill). */
+  statusSlot?: React.ReactNode;
 }
 
 const NAV_ITEMS = [
@@ -25,6 +29,9 @@ export const Navbar: React.FC<NavbarProps> = ({
   openSettings,
   isDark,
   setIsDark,
+  onOpenHistory,
+  historyCount = 0,
+  statusSlot,
 }) => {
   return (
     <header className="border-black sm:border-b-[3px] dark:border-black bg-[hsl(var(--background))] transition-colors sticky top-0 z-50 backdrop-blur-md bg-opacity-95">
@@ -62,6 +69,24 @@ export const Navbar: React.FC<NavbarProps> = ({
 
         {/* Action icons */}
         <div className="flex items-center gap-2 shrink-0">
+          {statusSlot}
+
+          {onOpenHistory && (
+            <button
+              onClick={onOpenHistory}
+              title="Analysis history (last 10 repositories)"
+              aria-label={`Open analysis history (${historyCount} saved)`}
+              className="browse-muted-button relative inline-flex h-9 w-9 items-center justify-center rounded-md text-sm font-semibold"
+            >
+              <History className="w-4 h-4" />
+              {historyCount > 0 && (
+                <span className="absolute -top-2 -right-2 min-w-[18px] h-[18px] px-1 rounded-full border-2 border-black bg-purple-400 text-black text-[10px] font-black leading-[14px] text-center">
+                  {historyCount}
+                </span>
+              )}
+            </button>
+          )}
+
           {/* React Bits: PixelSwap Theme Transition */}
           <div
             title="Toggle theme (PixelSwap animation)"
@@ -104,7 +129,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             target="_blank"
             rel="noopener noreferrer"
             title="GitHub"
-            className="browse-muted-button inline-flex h-9 items-center gap-1.5 rounded-md px-2.5 text-sm font-semibold"
+            className="browse-muted-button hidden lg:inline-flex h-9 items-center gap-1.5 rounded-md px-2.5 text-sm font-semibold"
           >
             <span className="text-amber-500 font-black">★</span>
             <span className="text-xs">Gitometer</span>
@@ -121,7 +146,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             className={`px-2.5 py-1 text-xs font-bold rounded transition-colors ${
               activeTab === item.href
                 ? 'bg-purple-400 text-black dark:bg-[hsl(var(--neo-button))] dark:text-black'
-                : 'text-zinc-300'
+                : 'text-neutral-800 dark:text-zinc-200'
             }`}
           >
             {item.label}

@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect, useMemo, useCallback } from 'react';
+﻿import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import type {
   ActiveTab,
   AppSettings,
@@ -6,42 +6,67 @@ import type {
   IngestOptions,
   IngestResult,
   RepoMetadata,
+  RepoSnapshot,
   RepoTreeItem,
   ReversePromptResult,
   TargetAgent,
 } from './types';
+import { refOf } from './types';
 import { DEMO_REPOSITORIES } from './services/demoData';
 import {
   fetchFileContent,
-  fetchRepoMetadata,
-  fetchRepoReadme,
-  fetchRepoTree,
+  fetchFileContents,
+  loadRepository,
   parseRepoInput,
 } from './services/github';
 import {
   buildAsciiTree,
   buildPromptDigest,
   calculateIngestStats,
+  fileImportance,
   filterTreeItems,
+  isLikelyBinary,
 } from './services/ingestEngine';
-import { generateArchitectureGraph } from './services/diagramEngine';
+import { generateArchitectureGraph, scoreSourcePath } from './services/diagramEngine';
+import { buildCodeGraph, crawlArchitectureSample } from './services/codeGraph';
+import { buildCodeArchitecture, insightsFromCodeGraph } from './services/codeArchitecture';
 import { generateReversePrompt } from './services/reverseEngine';
 import {
   generateAiArchitecture,
   generateAiReversePrd,
   DEFAULT_GEMINI_API_KEY,
 } from './services/geminiService';
+import {
+  clearHistory,
+  loadHistory,
+  patchSnapshot,
+  removeSnapshot,
+  upsertSnapshot,
+} from './services/historyStore';
 
 import { Navbar } from './components/Navbar';
 import { HeroInput } from './components/HeroInput';
 import { StatsBar } from './components/StatsBar';
 import { OmniDashboard } from './components/OmniDashboard';
 import { IngestTab } from './components/IngestTab';
+import type { ContentProgress } from './components/IngestTab';
 import { DiagramTab } from './components/DiagramTab';
 import type { GenerationStatus } from './components/DiagramTab';
 import { ReverseTab } from './components/ReverseTab';
 import { SettingsModal } from './components/SettingsModal';
+import { RateLimitPill } from './components/RateLimitPill';
+import { HistoryDrawer } from './components/HistoryDrawer';
+import { BranchSwitcher } from './components/BranchSwitcher';
 import PatternWaves from './components/PatternWaves';
+
+const AUTO_PREFETCH_FILES = 60;
+const MANUAL_FETCH_LIMIT = 400;
+const CONTENT_CHUNK = 25;
+
+const ANALYSIS_SAMPLE_FILES = 80;
+const DEEP_SCAN_FILES = 300;
+
+const repoKeyOf = (meta: RepoMetadata) => `${meta.fullName}@${refOf(meta)}`;
 
 export const App: React.FC = () => {
   const defaultOpenAiKey = (import.meta as any).env?.VITE_OPENAI_API_KEY || '';
@@ -50,15 +75,13 @@ export const App: React.FC = () => {
       const saved = localStorage.getItem('gitometer_settings');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (!parsed.geminiKey) {
-          parsed.geminiKey = DEFAULT_GEMINI_API_KEY;
-        }
-        if (!parsed.openAiKey && defaultOpenAiKey) {
-          parsed.openAiKey = defaultOpenAiKey;
-        }
+        if (!parsed.geminiKey) parsed.geminiKey = DEFAULT_GEMINI_API_KEY;
+        if (!parsed.openAiKey && defaultOpenAiKey) parsed.openAiKey = defaultOpenAiKey;
         return parsed;
       }
-    } catch {}
+    } catch {
+      // ignore corrupt settings
+    }
     return {
       githubToken: '',
       openAiKey: defaultOpenAiKey,
@@ -79,21 +102,22 @@ export const App: React.FC = () => {
   const [repoInput, setRepoInput] = useState<string>(defaultRepo);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [warnings, setWarnings] = useState<string[]>([]);
 
-  const [metadata, setMetadata] = useState<RepoMetadata>(
-    DEMO_REPOSITORIES[defaultRepo].metadata
-  );
-  const [rawTree, setRawTree] = useState<RepoTreeItem[]>(
-    DEMO_REPOSITORIES[defaultRepo].tree
-  );
-  const [readme, setReadme] = useState<string>(
-    DEMO_REPOSITORIES[defaultRepo].readme
-  );
-  const [sampleFiles, setSampleFiles] = useState<Record<string, string>>(
-    DEMO_REPOSITORIES[defaultRepo].sampleFiles
-  );
+  const [metadata, setMetadata] = useState<RepoMetadata>({ ...DEMO_REPOSITORIES[defaultRepo].metadata, source: 'demo' });
+  const [rawTree, setRawTree] = useState<RepoTreeItem[]>(DEMO_REPOSITORIES[defaultRepo].tree);
+  const [readme, setReadme] = useState<string>(DEMO_REPOSITORIES[defaultRepo].readme);
+  /** Small set of ranked source excerpts used as AI context. Set once per load. */
+  const [sampleFiles, setSampleFiles] = useState<Record<string, string>>(DEMO_REPOSITORIES[defaultRepo].sampleFiles);
+  /** Growing cache of fetched file contents used by CodeLens digests and previews. */
+  const [contents, setContents] = useState<Record<string, string>>(DEMO_REPOSITORIES[defaultRepo].sampleFiles);
+  /** Paths the user (or budget compressor) excluded. Kept separate so the tree stays referentially stable. */
+  const [deselected, setDeselected] = useState<Set<string>>(() => new Set());
+  const [contentProgress, setContentProgress] = useState<ContentProgress>({ active: false, done: 0, total: 0 });
 
-  // Ingestion options for CodeLens
+  const [history, setHistory] = useState<RepoSnapshot[]>(() => loadHistory());
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+
   const [ingestOptions, setIngestOptions] = useState<IngestOptions>({
     includePatterns: '',
     excludePatterns: '*.png, *.jpg, *.svg, *.lock',
@@ -102,137 +126,219 @@ export const App: React.FC = () => {
     includeGitignore: false,
   });
 
-  // Dark mode state
-  const [isDark, setIsDark] = useState<boolean>(() => {
-    return settings.theme !== 'light';
-  });
-
+  const [isDark, setIsDark] = useState<boolean>(() => settings.theme !== 'light');
   useEffect(() => {
-    if (isDark) {
-      document.documentElement.classList.add('dark');
-    } else {
-      document.documentElement.classList.remove('dark');
-    }
+    document.documentElement.classList.toggle('dark', isDark);
   }, [isDark]);
 
-  // Handle repository analysis
+  const repoKey = repoKeyOf(metadata);
+  const repoKeyRef = useRef(repoKey);
+  repoKeyRef.current = repoKey;
+  const geminiKey = settings.geminiKey?.trim() || '';
+
+  // Race guards & caches
+  const analysisSeq = useRef(0);
+  const contentAbort = useRef<AbortController | null>(null);
+  const graphCache = useRef(new Map<string, ArchitectureGraph>());
+  const reverseCache = useRef(new Map<string, ReversePromptResult>());
+
+  /* ------------------------------------------------------------------ */
+  /* File contents (raw CDN, zero API quota)                              */
+  /* ------------------------------------------------------------------ */
+  const loadContents = useCallback(async (meta: RepoMetadata, paths: string[]) => {
+    contentAbort.current?.abort();
+    const controller = new AbortController();
+    contentAbort.current = controller;
+    const key = repoKeyOf(meta);
+    if (paths.length === 0) return;
+
+    let done = 0;
+    setContentProgress({ active: true, done: 0, total: paths.length });
+    for (let i = 0; i < paths.length; i += CONTENT_CHUNK) {
+      if (controller.signal.aborted || repoKeyRef.current !== key) break;
+      const chunk = paths.slice(i, i + CONTENT_CHUNK);
+      const result = await fetchFileContents(meta, chunk, {
+        concurrency: 8,
+        signal: controller.signal,
+        onProgress: () => setContentProgress({ active: true, done: ++done, total: paths.length }),
+      });
+      if (controller.signal.aborted || repoKeyRef.current !== key) break;
+      setContents((prev) => ({ ...prev, ...result }));
+    }
+    if (contentAbort.current === controller) setContentProgress({ active: false, done, total: paths.length });
+  }, []);
+
+  /** Highest-importance text files that are selectable and not yet loaded. */
+  const pickContentCandidates = useCallback(
+    (tree: RepoTreeItem[], have: Record<string, string>, excluded: Set<string>, limit: number) =>
+      filterTreeItems(tree, ingestOptions)
+        .filter((t) => t.type === 'blob' && !excluded.has(t.path) && !isLikelyBinary(t.path) && have[t.path] === undefined)
+        .sort((a, b) => fileImportance(b.path) - fileImportance(a.path))
+        .slice(0, limit)
+        .map((t) => t.path),
+    [ingestOptions]
+  );
+
+  /* ------------------------------------------------------------------ */
+  /* Repository analysis                                                  */
+  /* ------------------------------------------------------------------ */
   const handleAnalyze = useCallback(
-    async (inputUrl: string) => {
+    async (inputUrl: string, refOverride?: string) => {
       const parsed = parseRepoInput(inputUrl);
       if (!parsed) {
         setError('Please enter a valid GitHub URL or owner/repo slug.');
         return;
       }
+      if (refOverride) parsed.branch = refOverride;
 
-      const slug = `${parsed.owner.toLowerCase()}/${parsed.repo.toLowerCase()}`;
+      const seq = ++analysisSeq.current;
+      contentAbort.current?.abort();
       setIsLoading(true);
       setError(null);
 
       try {
-        // 1. Fetch metadata
-        const meta = await fetchRepoMetadata(
-          parsed.owner,
-          parsed.repo,
-          settings.githubToken
-        );
-        setMetadata(meta);
+        const loaded = await loadRepository(parsed, settings.githubToken);
+        if (seq !== analysisSeq.current) return; // superseded by a newer analysis
 
-        // 2. Fetch tree
-        const tree = await fetchRepoTree(
-          parsed.owner,
-          parsed.repo,
-          parsed.branch || meta.defaultBranch,
-          settings.githubToken
-        );
+        // Architecture sample: the most important source files + configs (for import resolution),
+        // fetched from the raw CDN (no API quota). Parsed into a dependency graph for CodeMap
+        // and used as excerpts/evidence for the AI.
+        const samples =
+          loaded.source === 'demo'
+            ? loaded.sampleFiles
+            : await crawlArchitectureSample(loaded.tree, (paths) => fetchFileContents(loaded.metadata, paths, { concurrency: 10 }), {
+                budget: ANALYSIS_SAMPLE_FILES,
+                score: scoreSourcePath,
+              });
+        if (seq !== analysisSeq.current) return;
+
+        const tree = loaded.tree.map((t) => ({ ...t, selected: true }));
+        setMetadata(loaded.metadata);
         setRawTree(tree);
+        setReadme(loaded.readme);
+        setSampleFiles(samples);
+        setContents(samples);
+        setDeselected(new Set());
+        setWarnings(loaded.warnings);
+        setRepoInput(loaded.metadata.fullName);
 
-        // 3. Fetch README
-        const rm = await fetchRepoReadme(
-          parsed.owner,
-          parsed.repo,
-          settings.githubToken
-        );
-        setReadme(rm);
-
-        // 4. Sample primary files
-        const keyFiles: Record<string, string> = {};
-        const importantFiles = tree
-          .filter((t) => t.type === 'blob' && !t.path.includes('.git/'))
-          .slice(0, 10);
-
-        for (const file of importantFiles) {
-          try {
-            const content = await fetchFileContent(
-              parsed.owner,
-              parsed.repo,
-              file.path,
-              parsed.branch || meta.defaultBranch,
-              settings.githubToken
-            );
-            keyFiles[file.path] = content;
-          } catch {}
-        }
-        setSampleFiles(keyFiles);
-        setRepoInput(meta.fullName);
-      } catch (err: any) {
-        if (DEMO_REPOSITORIES[slug]) {
-          const demo = DEMO_REPOSITORIES[slug];
-          setMetadata(demo.metadata);
-          setRawTree(demo.tree);
-          setReadme(demo.readme);
-          setSampleFiles(demo.sampleFiles);
-          setRepoInput(demo.metadata.fullName);
-        } else {
-          setError(
-            err.message ||
-              'Failed to analyze repository. You may have reached GitHub rate limits without a token.'
+        if (loaded.source !== 'demo') {
+          setHistory(
+            upsertSnapshot({
+              key: repoKeyOf(loaded.metadata),
+              savedAt: Date.now(),
+              metadata: loaded.metadata,
+              tree,
+              readme: loaded.readme,
+              sampleFiles: samples,
+            })
           );
+          // Warm CodeLens with the most important files in the background.
+          repoKeyRef.current = repoKeyOf(loaded.metadata);
+          void loadContents(loaded.metadata, pickContentCandidates(tree, samples, new Set(), AUTO_PREFETCH_FILES));
         }
+      } catch (err) {
+        if (seq !== analysisSeq.current) return;
+        setError((err as Error)?.message || 'Failed to analyze repository.');
       } finally {
-        setIsLoading(false);
+        if (seq === analysisSeq.current) setIsLoading(false);
       }
     },
-    [settings.githubToken]
+    [settings.githubToken, loadContents, pickContentCandidates]
   );
 
-  // Toggle item selection in tree
-  const handleToggleItemSelection = (path: string) => {
-    setRawTree((prev) =>
-      prev.map((item) =>
-        item.path === path ? { ...item, selected: !item.selected } : item
-      )
-    );
-  };
+  const restoreSnapshot = useCallback((entry: RepoSnapshot) => {
+    analysisSeq.current++; // cancel any in-flight analysis
+    contentAbort.current?.abort();
+    if (entry.graph) graphCache.current.set(entry.key, entry.graph);
+    for (const [agent, result] of Object.entries(entry.reverse ?? {})) {
+      if (result) reverseCache.current.set(`${entry.key}|${agent}`, result);
+    }
+    setMetadata(entry.metadata);
+    setRawTree(entry.tree.map((t) => ({ ...t, selected: true })));
+    setReadme(entry.readme);
+    setSampleFiles(entry.sampleFiles);
+    setContents(entry.sampleFiles);
+    setDeselected(new Set());
+    setWarnings([]);
+    setError(null);
+    setIsLoading(false);
+    setContentProgress({ active: false, done: 0, total: 0 });
+    setRepoInput(entry.metadata.fullName);
+    setIsHistoryOpen(false);
+  }, []);
 
-  const handleSelectAll = () => {
-    setRawTree((prev) => prev.map((item) => ({ ...item, selected: true })));
-  };
+  /* ------------------------------------------------------------------ */
+  /* CodeLens selection                                                   */
+  /* ------------------------------------------------------------------ */
+  const handleToggleItemSelection = useCallback(
+    (path: string) => {
+      setDeselected((prev) => {
+        const next = new Set(prev);
+        const item = rawTree.find((t) => t.path === path);
+        const affected =
+          item?.type === 'tree' ? rawTree.filter((t) => t.path === path || t.path.startsWith(`${path}/`)).map((t) => t.path) : [path];
+        const deselecting = !prev.has(path);
+        affected.forEach((p) => (deselecting ? next.add(p) : next.delete(p)));
+        return next;
+      });
+    },
+    [rawTree]
+  );
+  const handleSelectAll = () => setDeselected(new Set());
+  const handleDeselectAll = () => setDeselected(new Set(rawTree.map((t) => t.path)));
 
-  const handleDeselectAll = () => {
-    setRawTree((prev) => prev.map((item) => ({ ...item, selected: false })));
-  };
+  const filteredTree = useMemo(() => filterTreeItems(rawTree, ingestOptions), [rawTree, ingestOptions]);
+  const treeWithSelection = useMemo(
+    () => filteredTree.map((item) => ({ ...item, selected: !deselected.has(item.path) })),
+    [filteredTree, deselected]
+  );
 
-  // Compute filtered tree and Ingestion result (CodeLens)
   const ingestResult: IngestResult = useMemo(() => {
-    const filtered = filterTreeItems(rawTree, ingestOptions);
-    const selected = filtered.filter((i) => i.selected !== false);
-    const asciiTree = buildAsciiTree(selected);
-    const stats = calculateIngestStats(selected, sampleFiles, asciiTree);
-    const digestText = buildPromptDigest(metadata, asciiTree, sampleFiles, readme);
-
+    const selectedBlobs = treeWithSelection.filter((i) => i.type === 'blob' && i.selected);
+    const asciiTree = buildAsciiTree(selectedBlobs);
+    const stats = calculateIngestStats(selectedBlobs, contents);
+    const selectedContents: Record<string, string> = {};
+    for (const b of selectedBlobs) if (contents[b.path] !== undefined) selectedContents[b.path] = contents[b.path];
     return {
       stats,
       treeText: asciiTree,
-      digestText,
-      selectedPaths: selected.map((s) => s.path),
+      digestText: buildPromptDigest(metadata, asciiTree, selectedContents, readme),
+      selectedPaths: selectedBlobs.map((s) => s.path),
     };
-  }, [rawTree, ingestOptions, sampleFiles, metadata, readme]);
+  }, [treeWithSelection, contents, metadata, readme]);
 
-  // Architecture Graph state (CodeMap)
-  const [architectureGraph, setArchitectureGraph] = useState<ArchitectureGraph>(() =>
-    generateArchitectureGraph(metadata, rawTree)
+  const handleLoadSelectedContents = () => {
+    void loadContents(metadata, pickContentCandidates(rawTree, contents, deselected, MANUAL_FETCH_LIMIT));
+  };
+
+  const handleFetchFile = useCallback(
+    async (path: string) => {
+      const text = await fetchFileContent(metadata.owner, metadata.name, path, refOf(metadata));
+      setContents((prev) => ({ ...prev, [path]: text }));
+      return text;
+    },
+    [metadata]
   );
 
+  /* ------------------------------------------------------------------ */
+  /* CodeMap: deterministic baseline + cached Gemini enrichment           */
+  /* ------------------------------------------------------------------ */
+  /** Import graph parsed from the architecture sample (stable per load / deep scan). */
+  const codeGraph = useMemo(() => buildCodeGraph(rawTree, sampleFiles), [rawTree, sampleFiles]);
+  const baselineGraph = useCallback(
+    (): ArchitectureGraph =>
+      /rushclaw/i.test(metadata.fullName) // hand-curated profile
+        ? generateArchitectureGraph(metadata, rawTree)
+        : buildCodeArchitecture(metadata, codeGraph) ?? {
+            ...generateArchitectureGraph(metadata, rawTree),
+            insights: { ...insightsFromCodeGraph(codeGraph, 'heuristic') },
+          },
+    [metadata, rawTree, codeGraph]
+  );
+
+  const [architectureGraph, setArchitectureGraph] = useState<ArchitectureGraph>(() => generateArchitectureGraph(metadata, rawTree));
+  const [deepScan, setDeepScan] = useState<ContentProgress>({ active: false, done: 0, total: 0 });
   const [codemapGenStatus, setCodemapGenStatus] = useState<GenerationStatus>({
     currentStage: 'complete',
     stageIndex: 4,
@@ -242,87 +348,132 @@ export const App: React.FC = () => {
     isAi: false,
   });
 
-  // Explicit regenerate handler for CodeMap tab
-  const handleRegenerateCodemap = useCallback(async () => {
-    setCodemapGenStatus({ currentStage: 'ingesting', stageIndex: 0, logs: ['Starting repository analysis\u2026'], isGenerating: true, error: null, isAi: true });
-    // Baseline immediately
-    setArchitectureGraph(generateArchitectureGraph(metadata, rawTree));
-    try {
-      setCodemapGenStatus(s => ({ ...s, currentStage: 'ranking', stageIndex: 1, logs: [...s.logs, 'Ranking source files by architectural importance\u2026'] }));
-      await new Promise(r => setTimeout(r, 400));
-      setCodemapGenStatus(s => ({ ...s, currentStage: 'analyzing', stageIndex: 2, logs: [...s.logs, 'Calling Gemini 2.5 Flash for architecture analysis\u2026'] }));
-      const aiGraph = await generateAiArchitecture(metadata, rawTree, readme, settings.geminiKey, sampleFiles);
-      setCodemapGenStatus(s => ({ ...s, currentStage: 'compiling', stageIndex: 3, logs: [...s.logs, 'Validating paths and compiling Mermaid AST\u2026'] }));
-      await new Promise(r => setTimeout(r, 300));
-      if (aiGraph && aiGraph.nodes && aiGraph.nodes.length > 0) {
+  useEffect(() => {
+    const cached = graphCache.current.get(repoKey);
+    if (cached) {
+      setArchitectureGraph(cached);
+      return;
+    }
+    setArchitectureGraph(baselineGraph());
+    if (!geminiKey) return;
+
+    let cancelled = false;
+    generateAiArchitecture(metadata, rawTree, readme, geminiKey, sampleFiles, codeGraph)
+      .then((aiGraph) => {
+        if (cancelled || !aiGraph?.nodes?.length) return;
+        graphCache.current.set(repoKey, aiGraph);
         setArchitectureGraph(aiGraph);
+        setHistory(patchSnapshot(repoKey, { graph: aiGraph }));
+      })
+      .catch((err) => console.warn('Gemini architecture enrichment failed:', err));
+    return () => {
+      cancelled = true;
+    };
+    // repoKey identifies metadata+ref; rawTree/readme/sampleFiles (→ codeGraph) change together on load.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [repoKey, rawTree, readme, codeGraph, geminiKey]);
+
+  /** Parse more of the codebase (next-most-important source files) and rebuild the diagram. */
+  const handleDeepScan = useCallback(async () => {
+    const meta = metadata;
+    const key = repoKeyOf(meta);
+    if (meta.source === 'demo') return;
+    setDeepScan({ active: true, done: codeGraph.files.length, total: DEEP_SCAN_FILES });
+    // Keep following imports from what is already parsed, up to a much larger budget.
+    const all = await crawlArchitectureSample(rawTree, (paths) => fetchFileContents(meta, paths, { concurrency: 10 }), {
+      budget: DEEP_SCAN_FILES,
+      initial: sampleFiles,
+      score: scoreSourcePath,
+      onProgress: (done, total) => repoKeyRef.current === key && setDeepScan({ active: true, done, total }),
+    });
+    if (repoKeyRef.current !== key) return;
+    graphCache.current.delete(key); // force a rebuild (and AI re-validation) with the larger sample
+    setSampleFiles(all);
+    setContents((prev) => ({ ...prev, ...all }));
+    setDeepScan({ active: false, done: Object.keys(all).length, total: DEEP_SCAN_FILES });
+  }, [metadata, rawTree, sampleFiles, codeGraph.files.length]);
+
+  const handleRegenerateCodemap = useCallback(async () => {
+    const key = repoKey;
+    const stillCurrent = () => repoKeyRef.current === key;
+    setCodemapGenStatus({ currentStage: 'ingesting', stageIndex: 0, logs: [`Parsed ${codeGraph.files.length} source files · ${codeGraph.edges.length} import edges`], isGenerating: true, error: null, isAi: true });
+    setArchitectureGraph(baselineGraph());
+    if (!geminiKey) {
+      setCodemapGenStatus({ currentStage: 'complete', stageIndex: 4, logs: [], isGenerating: false, error: 'No Gemini API key configured (Settings). Showing deterministic diagram.', isAi: false });
+      return;
+    }
+    try {
+      setCodemapGenStatus((s) => ({ ...s, currentStage: 'ranking', stageIndex: 1, logs: [...s.logs, 'Ranking source files by architectural importance…'] }));
+      await new Promise((r) => setTimeout(r, 300));
+      setCodemapGenStatus((s) => ({ ...s, currentStage: 'analyzing', stageIndex: 2, logs: [...s.logs, 'Calling Gemini for architecture analysis…'] }));
+      const aiGraph = await generateAiArchitecture(metadata, rawTree, readme, geminiKey, sampleFiles, codeGraph);
+      if (!stillCurrent()) return; // user switched repositories meanwhile
+      setCodemapGenStatus((s) => ({ ...s, currentStage: 'compiling', stageIndex: 3, logs: [...s.logs, 'Validating paths and compiling Mermaid…'] }));
+      if (aiGraph?.nodes?.length) {
+        graphCache.current.set(key, aiGraph);
+        setArchitectureGraph(aiGraph);
+        setHistory(patchSnapshot(key, { graph: aiGraph }));
       }
       setCodemapGenStatus({ currentStage: 'complete', stageIndex: 4, logs: ['Architecture diagram ready.'], isGenerating: false, error: null, isAi: true });
-    } catch (err: any) {
-      setCodemapGenStatus(s => ({ ...s, currentStage: 'complete', stageIndex: 4, isGenerating: false, error: err?.message ?? 'AI generation failed. Using fallback diagram.' }));
+    } catch (err) {
+      if (!stillCurrent()) return;
+      setCodemapGenStatus((s) => ({ ...s, currentStage: 'complete', stageIndex: 4, isGenerating: false, error: (err as Error)?.message ?? 'AI generation failed. Using fallback diagram.' }));
     }
-  }, [metadata, rawTree, readme, settings.geminiKey, sampleFiles]);
+  }, [repoKey, metadata, rawTree, readme, geminiKey, sampleFiles, codeGraph, baselineGraph]);
 
-  // Reverse Prompt & Spec state (PromptForge)
-  const [reverseResult, setReverseResult] = useState<ReversePromptResult>(() =>
-    generateReversePrompt(metadata, rawTree, readme, targetAgent)
-  );
+  /* ------------------------------------------------------------------ */
+  /* PromptForge: deterministic baseline + cached Gemini enrichment       */
+  /* ------------------------------------------------------------------ */
+  const [reverseResult, setReverseResult] = useState<ReversePromptResult>(() => generateReversePrompt(metadata, rawTree, readme, targetAgent));
 
-  // Background Gemini AI enrichment effect
   useEffect(() => {
-    // 1. Immediately provide clean deterministic baseline
-    setArchitectureGraph(generateArchitectureGraph(metadata, rawTree));
+    const cacheKey = `${repoKey}|${targetAgent}`;
+    const cached = reverseCache.current.get(cacheKey);
+    if (cached) {
+      setReverseResult(cached);
+      return;
+    }
     setReverseResult(generateReversePrompt(metadata, rawTree, readme, targetAgent));
+    if (!geminiKey) return;
 
-    // 2. Perform live Gemini 2.5 Flash AI enrichment in background
-    let isCancelled = false;
-    const runGeminiEnrichment = async () => {
-      try {
-        const [aiGraph, aiReverse] = await Promise.all([
-          generateAiArchitecture(metadata, rawTree, readme, settings.geminiKey, sampleFiles),
-          generateAiReversePrd(metadata, rawTree, readme, targetAgent, settings.geminiKey),
-        ]);
-
-        if (!isCancelled) {
-          if (aiGraph && aiGraph.nodes && aiGraph.nodes.length > 0) {
-            setArchitectureGraph(aiGraph);
-          }
-          if (aiReverse && aiReverse.vibePrompt) {
-            setReverseResult(aiReverse);
-          }
-        }
-      } catch (err) {
-        console.warn('Gemini AI live enrichment completed with fallback:', err);
-      }
-    };
-
-    runGeminiEnrichment();
-
+    let cancelled = false;
+    generateAiReversePrd(metadata, rawTree, readme, targetAgent, geminiKey)
+      .then((aiReverse) => {
+        if (cancelled || !aiReverse?.vibePrompt) return;
+        reverseCache.current.set(cacheKey, aiReverse);
+        setReverseResult(aiReverse);
+        setHistory(patchSnapshot(repoKey, { reverse: { [targetAgent]: aiReverse } }));
+      })
+      .catch((err) => console.warn('Gemini PRD enrichment failed:', err));
     return () => {
-      isCancelled = true;
+      cancelled = true;
     };
-  }, [metadata, rawTree, readme, targetAgent, settings.geminiKey]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [repoKey, rawTree, readme, targetAgent, geminiKey]);
 
-  // Save settings callback
   const handleSaveSettings = (newSettings: AppSettings) => {
     setSettings(newSettings);
-    localStorage.setItem('gitometer_settings', JSON.stringify(newSettings));
+    try {
+      localStorage.setItem('gitometer_settings', JSON.stringify(newSettings));
+    } catch {
+      // storage unavailable
+    }
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-[hsl(var(--background))] text-[hsl(var(--foreground))] selection:bg-purple-500/30 selection:text-purple-200 transition-colors">
-      {/* GitDiagram Neo-Brutalist Navbar */}
+    <div className="min-h-screen flex flex-col bg-[hsl(var(--background))] text-[hsl(var(--foreground))] selection:bg-purple-500/30 transition-colors">
       <Navbar
         activeTab={activeTab}
         setActiveTab={setActiveTab}
         openSettings={() => setIsSettingsOpen(true)}
         isDark={isDark}
         setIsDark={setIsDark}
+        onOpenHistory={() => setIsHistoryOpen(true)}
+        historyCount={history.length}
+        statusSlot={<RateLimitPill token={settings.githubToken} source={metadata.source} />}
       />
 
-      {/* Main Body */}
       <main className="relative flex-1 pb-16">
-        {/* Background Interactive PatternWaves */}
         {showWaves && (
           <div className="absolute top-0 left-0 right-0 h-[640px] overflow-hidden pointer-events-none z-0 select-none">
             <PatternWaves
@@ -340,7 +491,6 @@ export const App: React.FC = () => {
           </div>
         )}
 
-        {/* Hero & Repository Input */}
         <HeroInput
           currentUrl={repoInput}
           onAnalyze={handleAnalyze}
@@ -354,14 +504,21 @@ export const App: React.FC = () => {
           setShowWaves={setShowWaves}
         />
 
-        {/* Global Statistics & Repo Profile Bar */}
         <StatsBar
           metadata={metadata}
           stats={ingestResult.stats}
           graph={architectureGraph}
+          warnings={warnings}
+          refSlot={
+            <BranchSwitcher
+              metadata={metadata}
+              token={settings.githubToken}
+              disabled={isLoading}
+              onSwitch={(ref) => handleAnalyze(metadata.fullName, ref)}
+            />
+          }
         />
 
-        {/* Feature Navigation Tabs Content */}
         {activeTab === 'home' && (
           <OmniDashboard
             metadata={metadata}
@@ -377,13 +534,20 @@ export const App: React.FC = () => {
         {activeTab === 'codelens' && (
           <IngestTab
             metadata={metadata}
-            tree={rawTree}
+            tree={treeWithSelection}
+            hiddenCount={rawTree.length - filteredTree.length}
             ingestResult={ingestResult}
+            readme={readme}
+            contents={contents}
             options={ingestOptions}
             setOptions={setIngestOptions}
             onToggleItemSelection={handleToggleItemSelection}
             onSelectAll={handleSelectAll}
             onDeselectAll={handleDeselectAll}
+            onApplyDeselection={(set) => setDeselected(new Set(set))}
+            onLoadContents={handleLoadSelectedContents}
+            contentProgress={contentProgress}
+            onFetchFile={handleFetchFile}
           />
         )}
 
@@ -391,9 +555,13 @@ export const App: React.FC = () => {
           <DiagramTab
             metadata={metadata}
             graph={architectureGraph}
+            tree={rawTree}
             isDark={isDark}
             onRegenerate={handleRegenerateCodemap}
             generationStatus={codemapGenStatus}
+            codeGraph={codeGraph}
+            onDeepScan={metadata.source === 'demo' ? undefined : handleDeepScan}
+            deepScan={deepScan}
             geminiKey={settings.geminiKey}
             openAiKey={settings.openAiKey}
           />
@@ -405,42 +573,43 @@ export const App: React.FC = () => {
             reverseResult={reverseResult}
             targetAgent={targetAgent}
             setTargetAgent={setTargetAgent}
+            tree={rawTree}
+            readme={readme}
+            contents={contents}
+            graph={architectureGraph}
           />
         )}
       </main>
 
-      {/* GitDiagram Neo-Brutalist Footer */}
       <footer className="w-full border-t-2 sm:border-t-[3px] border-black bg-[hsl(var(--neo-panel))] py-8 px-4 transition-colors">
         <div className="max-w-4xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs font-semibold text-gray-700 dark:text-neutral-300">
           <div className="flex items-center gap-2">
             <span className="w-2.5 h-2.5 rounded-full bg-purple-500 animate-pulse border border-black"></span>
-            <span>Gitometer â€¢ CodeLens â€¢ CodeMap â€¢ PromptForge</span>
+            <span>Gitometer • CodeLens • CodeMap • PromptForge</span>
           </div>
-
           <div className="flex items-center gap-4">
-            <button
-              onClick={() => setIsSettingsOpen(true)}
-              className="hover:underline hover:text-black dark:hover:text-white"
-            >
+            <button onClick={() => setIsSettingsOpen(true)} className="hover:underline hover:text-black dark:hover:text-white">
               API Token Settings
             </button>
-            <span>â€¢</span>
+            <span>•</span>
             <span>Developer Intelligence Platform</span>
           </div>
         </div>
       </footer>
 
-      {/* Settings Modal */}
-      <SettingsModal
-        isOpen={isSettingsOpen}
-        onClose={() => setIsSettingsOpen(false)}
-        settings={settings}
-        onSave={handleSaveSettings}
+      <SettingsModal isOpen={isSettingsOpen} onClose={() => setIsSettingsOpen(false)} settings={settings} onSave={handleSaveSettings} />
+
+      <HistoryDrawer
+        isOpen={isHistoryOpen}
+        onClose={() => setIsHistoryOpen(false)}
+        entries={history}
+        currentKey={repoKey}
+        onRestore={restoreSnapshot}
+        onRemove={(key) => setHistory(removeSnapshot(key))}
+        onClear={() => setHistory(clearHistory())}
       />
     </div>
   );
 };
 
 export default App;
-
-

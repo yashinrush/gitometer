@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ArrowRight, Loader2 } from 'lucide-react';
 import ThoughtLine from './ThoughtLine';
 import FolderFloat from './FolderFloat';
@@ -237,6 +237,11 @@ export const HeroInput: React.FC<HeroInputProps> = ({
   setShowWaves,
 }) => {
   const [inputVal, setInputVal] = useState(currentUrl);
+
+  // Keep the field in sync when the analyzed repo changes elsewhere (history restore, branch switch).
+  useEffect(() => {
+    setInputVal(currentUrl);
+  }, [currentUrl]);
 
   const currentTab = activeTab || 'home';
   const heroConfig = TAB_HERO_CONFIG[currentTab] || TAB_HERO_CONFIG.home;

@@ -7,6 +7,7 @@ import {
   RepoTreeItem,
   ReversePromptResult,
   TargetAgent,
+  refOf,
 } from '../types';
 import {
   compileDiagramGraph,
@@ -17,6 +18,9 @@ import {
   validateAndCleanGraph,
 } from './diagramEngine';
 import { generateReversePrompt as fallbackReversePrompt } from './reverseEngine';
+import { findImportEvidence } from './codeGraph';
+import type { CodeGraph } from './codeGraph';
+import { buildCodeArchitecture, insightsFromCodeGraph } from './codeArchitecture';
 
 export const DEFAULT_GEMINI_API_KEY =
   (import.meta as any).env?.VITE_GEMINI_API_KEY || '';
@@ -166,18 +170,44 @@ export async function generateAiArchitecture(
   tree: RepoTreeItem[],
   readme: string,
   apiKey?: string,
-  sampleFiles?: Record<string, string>
+  sampleFiles?: Record<string, string>,
+  codeGraph?: CodeGraph
 ): Promise<ArchitectureGraph> {
-  const rankedPaths = rankSourcePaths(tree, 35);
   const fileLookup = new Set(tree.map((t) => t.path));
+  // Most central files first when an import graph was parsed; filename ranking otherwise.
+  const centralFiles = codeGraph
+    ? [...codeGraph.files].sort((a, b) => (codeGraph.rank.get(b) ?? 0) - (codeGraph.rank.get(a) ?? 0))
+    : [];
+  const rankedPaths = [...new Set([...centralFiles.slice(0, 25), ...rankSourcePaths(tree, 35)])].slice(0, 45);
 
   let sourceContext = '';
   if (sampleFiles && Object.keys(sampleFiles).length > 0) {
+    const order = centralFiles.length ? centralFiles.filter((p) => sampleFiles[p] !== undefined) : Object.keys(sampleFiles);
     sourceContext = '\nKEY SOURCE EXCERPTS:\n' +
-      Object.entries(sampleFiles)
-        .slice(0, 8)
-        .map(([p, text]) => `--- File: ${p} ---\n${text.slice(0, 1500)}`)
+      order
+        .slice(0, 10)
+        .map((p) => `--- File: ${p} ---\n${sampleFiles[p].slice(0, 1800)}`)
         .join('\n\n');
+  }
+
+  let evidenceContext = '';
+  if (codeGraph && codeGraph.edges.length) {
+    const top = new Set(centralFiles.slice(0, 60));
+    const edgeLines = codeGraph.edges
+      .filter((e) => top.has(e.from) && top.has(e.to))
+      .slice(0, 70)
+      .map((e) => `${e.from} -> ${e.to}`);
+    const exts = [...codeGraph.externals.values()].map(
+      (x) => `${x.label} (${x.category}, package "${x.name}", used by ${x.importers.slice(0, 3).join(', ')})`
+    );
+    evidenceContext = [
+      '',
+      'VERIFIED IMPORT GRAPH (parsed from source; "a -> b" means file a imports file b). Treat it as authoritative evidence for relationships: prefer edges it supports, oriented caller -> callee:',
+      ...edgeLines,
+      codeGraph.entryPoints.length ? `DETECTED ENTRY POINTS: ${codeGraph.entryPoints.join(', ')}` : '',
+      exts.length ? `EXTERNAL SERVICES IMPORTED BY THE CODE: ${exts.join('; ')}` : '',
+      codeGraph.cycles.length ? `IMPORT CYCLES: ${codeGraph.cycles.slice(0, 3).map((c) => c.join(' <-> ')).join('; ')}` : '',
+    ].join('\n');
   }
 
   const prompt = `${SYSTEM_ARCHITECTURE_PROMPT}
@@ -191,6 +221,7 @@ ${rankedPaths.map((p) => `- ${p}`).join('\n')}
 
 README CONTEXT:
 ${readme.slice(0, 4000)}
+${evidenceContext}
 ${sourceContext}
 
 Generate the architecture graph JSON now.`;
@@ -207,7 +238,7 @@ Generate the architecture graph JSON now.`;
     const parts = metadata.fullName.split('/');
     const username = parts[0] || metadata.owner;
     const repo = parts[1] || metadata.name;
-    const branch = metadata.defaultBranch || 'main';
+    const branch = refOf(metadata);
 
     const mermaidSource = compileDiagramGraph({
       graph: cleanedGraph,
@@ -241,15 +272,24 @@ Generate the architecture graph JSON now.`;
       })
     );
 
-    const architectureEdges: ArchitectureEdge[] = cleanedGraph.edges.map(
-      (e) => ({
-        from: e.from,
-        to: e.to,
-        label: e.label || undefined,
-        isDashed: e.style === 'dashed',
-        evidencePath: e.evidencePath || undefined,
-      })
-    );
+    // Validate every drawn relationship against the parsed import graph.
+    const pathOf = new Map(cleanedGraph.nodes.map((n) => [n.id, n.path]));
+    let backed = 0;
+    let checkable = 0;
+    const architectureEdges: ArchitectureEdge[] = cleanedGraph.edges.map((e) => {
+      let evidencePath = e.evidencePath || undefined;
+      const a = pathOf.get(e.from);
+      const b = pathOf.get(e.to);
+      if (codeGraph && a && b) {
+        checkable++;
+        const hit = findImportEvidence(codeGraph, a, b);
+        if (hit) {
+          backed++;
+          evidencePath ??= hit.from;
+        }
+      }
+      return { from: e.from, to: e.to, label: e.label || undefined, isDashed: e.style === 'dashed', evidencePath };
+    });
 
     return {
       title: `${metadata.name} Architecture Diagram`,
@@ -260,10 +300,13 @@ Generate the architecture graph JSON now.`;
       edges: architectureEdges,
       subsystems,
       mermaidSource,
+      insights: codeGraph
+        ? { ...insightsFromCodeGraph(codeGraph, 'ai'), evidenceBacked: { backed, total: checkable } }
+        : undefined,
     };
   } catch (err) {
     console.warn('Gemini Architecture analysis failed, using fallback:', err);
-    return fallbackArchitecture(metadata, tree);
+    return (codeGraph && buildCodeArchitecture(metadata, codeGraph)) || fallbackArchitecture(metadata, tree);
   }
 }
 

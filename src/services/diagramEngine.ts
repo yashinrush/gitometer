@@ -5,6 +5,7 @@ import {
   ArchitectureSubsystem,
   RepoMetadata,
   RepoTreeItem,
+  refOf,
 } from '../types';
 
 export interface DiagramGraphGroup {
@@ -27,7 +28,8 @@ export interface DiagramGraphEdge {
   from: string;
   to: string;
   label?: string | null;
-  style?: 'solid' | 'dashed' | null;
+  /** thick = heavy dependency, cycle = part of an import cycle (drawn red). */
+  style?: 'solid' | 'dashed' | 'thick' | 'cycle' | null;
   evidencePath?: string | null;
 }
 
@@ -62,7 +64,7 @@ export function isArchitectureSource(path: string): boolean {
  * Score source files by architectural importance.
  * Ported from GitDiagram (src/server/generate/repository-context.ts)
  */
-function scoreSourcePath(path: string): number {
+export function scoreSourcePath(path: string): number {
   const name = path.split('/').at(-1) ?? path;
   let value = 20 - path.split('/').length;
   if (MANIFEST_PATTERNS.test(path)) value += path.includes('/') ? 5 : 45;
@@ -138,7 +140,8 @@ function sanitizeId(str: string): string {
   return sanitized.startsWith('_') ? `node${sanitized}` : sanitized;
 }
 
-function mermaidNodeId(nodeId: string): string {
+/** Stable Mermaid vertex id for a graph node id (matches `data-id` on rendered SVG nodes). */
+export function mermaidNodeId(nodeId: string): string {
   const clean = sanitizeId(nodeId);
   return clean.startsWith('node_') ? clean : `node_${clean}`;
 }
@@ -188,7 +191,7 @@ function renderNode(node: DiagramGraphNode): string {
 }
 
 function renderEdge(edge: DiagramGraphEdge): string {
-  const connector = edge.style === 'dashed' ? '-.->' : '-->';
+  const connector = edge.style === 'dashed' || edge.style === 'cycle' ? '-.->' : edge.style === 'thick' ? '==>' : '-->';
   const from = mermaidNodeId(edge.from);
   const to = mermaidNodeId(edge.to);
 
@@ -240,9 +243,10 @@ function buildGitHubUrl(
   path: string,
   username: string,
   repo: string,
-  branch: string
+  branch: string,
+  isDirectory = false
 ): string {
-  const type = path.includes('.') && !path.endsWith('/') ? 'blob' : 'tree';
+  const type = !isDirectory && path.includes('.') && !path.endsWith('/') ? 'blob' : 'tree';
   const encodedPath = path.split('/').map(encodeURIComponent).join('/');
   return `https://github.com/${encodeURIComponent(username)}/${encodeURIComponent(repo)}/${type}/${encodeURIComponent(branch)}/${encodedPath}`;
 }
@@ -295,12 +299,14 @@ export function compileDiagramGraph(params: {
     }
   }
 
-  // 3. Render Directed Edges
+  // 3. Render Directed Edges (linkStyle indexes follow this order)
+  const cycleLinks: number[] = [];
   if (graph.edges.length > 0) {
     lines.push('');
-    for (const edge of graph.edges) {
+    graph.edges.forEach((edge, i) => {
       lines.push(renderEdge(edge));
-    }
+      if (edge.style === 'cycle') cycleLinks.push(i);
+    });
   }
 
   // 4. Clickable Node Links (open directly on GitHub)
@@ -309,7 +315,7 @@ export function compileDiagramGraph(params: {
     lines.push('');
     for (const node of nodesWithPaths) {
       lines.push(
-        `click ${mermaidNodeId(node.id)} "${buildGitHubUrl(node.path!, username, repo, branch)}"`
+        `click ${mermaidNodeId(node.id)} "${buildGitHubUrl(node.path!, username, repo, branch, node.type === 'directory')}" _blank`
       );
     }
   }
@@ -327,6 +333,9 @@ export function compileDiagramGraph(params: {
   for (const [className, nodeIds] of classAssignments) {
     if (!nodeIds.length) continue;
     lines.push(`class ${nodeIds.map(mermaidNodeId).join(',')} ${className}`);
+  }
+  if (cycleLinks.length) {
+    lines.push(`linkStyle ${cycleLinks.join(',')} stroke:#f43f5e,stroke-width:2.5px,color:#fda4af`);
   }
 
   return lines.join('\n').trim();
@@ -855,7 +864,7 @@ class node_telegram,node_handlers,node_tgagent,node_tgplan,node_tgapproval,node_
   const parts = metadata.fullName.split('/');
   const username = parts[0] || metadata.owner;
   const repo = parts[1] || metadata.name;
-  const branch = metadata.defaultBranch || 'main';
+  const branch = refOf(metadata);
 
   const mermaidSource = compileDiagramGraph({
     graph: cleanGraph,
