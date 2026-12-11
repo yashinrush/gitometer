@@ -43,10 +43,10 @@ export const Navbar: React.FC<NavbarProps> = ({
         >
           <span className="text-[clamp(1.25rem,6vw,1.5rem)] font-bold sm:text-2xl">
             <span className="text-black transition-colors duration-200 hover:text-gray-600 dark:text-white dark:hover:text-[hsl(var(--neo-button-hover))]">
-              Git
+              Dev
             </span>
             <span className="text-purple-600 transition-colors duration-200 hover:text-purple-500 dark:text-[hsl(var(--neo-button))] dark:hover:text-[hsl(var(--neo-button-hover))]">
-              ometer
+              Graph
             </span>
           </span>
         </button>
@@ -132,7 +132,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             className="browse-muted-button hidden lg:inline-flex h-9 items-center gap-1.5 rounded-md px-2.5 text-sm font-semibold"
           >
             <span className="text-amber-500 font-black">★</span>
-            <span className="text-xs">Gitometer</span>
+            <span className="text-xs">DevGraph</span>
           </a>
         </div>
       </div>

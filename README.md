@@ -1,7 +1,7 @@
-# 📐 Gitometer
+# 📐 DevGraph
 
 <p align="center">
-  <img src="./docs/assets/gitometer-hero.png" alt="Gitometer Hero Banner" width="100%" style="border-radius: 12px; border: 2px solid #000; box-shadow: 6px 6px 0px #000;" />
+  <img src="./docs/assets/gitometer-hero.png" alt="DevGraph Hero Banner" width="100%" style="border-radius: 12px; border: 2px solid #000; box-shadow: 6px 6px 0px #000;" />
 </p>
 
 <p align="center">
@@ -22,11 +22,11 @@
 
 ---
 
-## ⚡ What is Gitometer?
+## ⚡ What is DevGraph?
 
 Developers spend over 60% of their time reading unfamiliar code, untangling subsystem dependencies, and formatting prompt dumps for AI coding assistants. 
 
-**Gitometer** solves this by unifying 3 developer intelligence workflows into a single high-performance web platform:
+**DevGraph** solves this by unifying 3 developer intelligence workflows into a single high-performance web platform:
 
 1. **CodeLens (LLM Prompt Ingestion)**: Ingests repositories, strips dependency noise, and calculates token budgets for ChatGPT, Claude, and Gemini.
 2. **CodeMap (Interactive Architecture & 60s Video Explainer)**: Compiles live Mermaid architecture flowcharts with subsystem groupings, pan-zoom controls, clickable node drawers, and a synchronized 60-second animated video explainer studio with live Gemini AI narration.
@@ -40,7 +40,7 @@ Developers spend over 60% of their time reading unfamiliar code, untangling subs
 > *Interactive Mermaid architecture graph with color-coded subsystem boundaries (`toneBlue`, `toneAmber`, `toneRose`, `toneMint`), grab-and-drag canvas panning, mouse-wheel zooming, and floating PanZoom pill controls.*
 
 <p align="center">
-  <img src="./docs/assets/codemap-architecture.png" alt="Gitometer CodeMap Architecture Diagram" width="100%" style="border-radius: 10px; border: 2px solid #000; box-shadow: 4px 4px 0px #000;" />
+  <img src="./docs/assets/codemap-architecture.png" alt="DevGraph CodeMap Architecture Diagram" width="100%" style="border-radius: 10px; border: 2px solid #000; box-shadow: 4px 4px 0px #000;" />
 </p>
 
 ---
@@ -77,7 +77,7 @@ Developers spend over 60% of their time reading unfamiliar code, untangling subs
   - **Zero-Cost Browser Speech**: Built-in Web Speech API voice synthesis when offline or credits are limited.
   - **Dual AI Video Script Engines**: One-click script synthesis powered by **OpenAI GPT-4o** or **Google Gemini Flash**.
 - **Multi-Format Export Suite**:
-  - **4x High-Res PNG**: Crystal-clear raster export with dark background and Gitometer watermark.
+  - **4x High-Res PNG**: Crystal-clear raster export with dark background and DevGraph watermark.
   - **Vector SVG**: Clean vector graphic with embedded stylesheets.
   - **Mermaid Source**: View and copy raw Mermaid syntax.
   - **README Markdown**: Ready-to-paste markdown picture blocks and badges for GitHub repositories.
@@ -161,7 +161,7 @@ OPENAI_API_KEY=your_openai_api_key_here
 
 > **Keys are server-only.** They are used by the `/api` proxy functions (and by the Vite dev server locally) and are never bundled into the browser JavaScript. **Do not** add a `VITE_` prefix: Vite inlines `VITE_*` variables into the public bundle, where anyone could copy them.
 >
-> Everything works without keys: CodeMap builds diagrams from parsed source code, and users can also paste their own keys in **Settings (⚙️)** (stored only in their browser). A GitHub token (Settings) raises the API limit from 60 to 5,000 requests/hour; when the limit is hit, Gitometer switches to a zero-quota CDN mode automatically.
+> Everything works without keys: CodeMap builds diagrams from parsed source code, and users can also paste their own keys in **Settings (⚙️)** (stored only in their browser). A GitHub token (Settings) raises the API limit from 60 to 5,000 requests/hour; when the limit is hit, DevGraph switches to a zero-quota CDN mode automatically.
 
 ### 4. Run Development Server
 ```bash

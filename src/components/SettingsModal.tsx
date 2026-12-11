@@ -48,7 +48,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <Key className="w-4 h-4" />
             </div>
             <h3 className="text-lg font-bold text-white tracking-tight">
-              Gitometer Settings
+              DevGraph Settings
             </h3>
           </div>
           <button
@@ -71,7 +71,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 GitHub Personal Access Token (PAT)
               </label>
               <a
-                href="https://github.com/settings/tokens/new?description=Gitometer&scopes=repo"
+                href="https://github.com/settings/tokens/new?description=DevGraph&scopes=repo"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-purple-400 hover:text-purple-300 font-semibold"
@@ -98,7 +98,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               Custom LLM Keys (Optional)
             </div>
             <p className="text-[11px] text-zinc-400">
-              Gitometer works out-of-the-box with built-in inference engines. You can optionally supply your own API keys for live model completions.
+              DevGraph works out-of-the-box with built-in inference engines. You can optionally supply your own API keys for live model completions.
             </p>
 
             <div className="space-y-2">

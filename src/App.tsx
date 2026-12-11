@@ -584,7 +584,7 @@ export const App: React.FC = () => {
         <div className="max-w-4xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs font-semibold text-gray-700 dark:text-neutral-300">
           <div className="flex items-center gap-2">
             <span className="w-2.5 h-2.5 rounded-full bg-purple-500 animate-pulse border border-black"></span>
-            <span>Gitometer • CodeLens • CodeMap • PromptForge</span>
+            <span>DevGraph • CodeLens • CodeMap • PromptForge</span>
           </div>
           <div className="flex items-center gap-4">
             <button onClick={() => setIsSettingsOpen(true)} className="hover:underline hover:text-black dark:hover:text-white">

@@ -63,7 +63,7 @@ export const OmniDashboard: React.FC<OmniDashboardProps> = ({
   const [copiedDigest, setCopiedDigest] = useState(false);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [activeWordmark, setActiveWordmark] = useState<string>(
-    metadata.name ? metadata.name.toUpperCase().slice(0, 12) : 'GITOMETER'
+    metadata.name ? metadata.name.toUpperCase().slice(0, 12) : 'DEVGRAPH'
   );
   const [selectedBranch, setSelectedBranch] = useState<string>('codelens_digest');
 
@@ -332,7 +332,7 @@ export const OmniDashboard: React.FC<OmniDashboardProps> = ({
 
           {/* Quick Wordmark Switcher */}
           <div className="flex items-center gap-1.5 text-xs font-mono">
-            {['GITOMETER', metadata.name ? metadata.name.toUpperCase().slice(0, 10) : 'FASTAPI', 'CODELENS', 'CODEMAP'].map((word) => (
+            {['DEVGRAPH', metadata.name ? metadata.name.toUpperCase().slice(0, 10) : 'FASTAPI', 'CODELENS', 'CODEMAP'].map((word) => (
               <button
                 key={word}
                 onClick={() => setActiveWordmark(word)}
@@ -512,7 +512,7 @@ export const OmniDashboard: React.FC<OmniDashboardProps> = ({
             Deep-Dive Into Each Dimension
           </h3>
           <p className="text-xs sm:text-sm text-zinc-300 max-w-xl mx-auto">
-            See how Gitometer equips developers with complete codebase comprehension from Day 1.
+            See how DevGraph equips developers with complete codebase comprehension from Day 1.
           </p>
         </div>
 
@@ -677,7 +677,7 @@ export const OmniDashboard: React.FC<OmniDashboardProps> = ({
         <div className="text-center space-y-2">
           <span className="new-badge">WORKFLOW</span>
           <h3 className="text-2xl sm:text-4xl font-black tracking-tight text-white">
-            How Gitometer Works
+            How DevGraph Works
           </h3>
           <p className="text-xs sm:text-sm text-zinc-300 font-medium">
             From raw repository link to multi-dimensional developer intelligence in seconds.
